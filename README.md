@@ -8,9 +8,13 @@
 - 脚本头部里的 `@downloadURL` / `@updateURL` 指向同一地址，装一次后 Tampermonkey 会自动检查更新。
 - 依赖：Tampermonkey（或兼容的用户脚本管理器）；`@grant GM_addStyle`、`GM_setClipboard`。
 
-## 功能（v7.2）
+## 功能（v7.3）
 
-**常驻控制条（播放器下方，不遮挡画面）**
+**广告屏蔽**
+- 屏蔽豆瓣预告片页的广告位（`dale_movie_*` 槽位）：清空并锁死 `window.DoubanAdSlots` / `DoubanAdRequest`，删除已插入的广告节点并持续观察新增；CSS 兜底隐藏
+- 媒体兜底：任何非主播放器的 `<video>/<audio>` 一旦开播立即静音 + 暂停（防止广告等其它声音混进来）
+
+**常驻控制条（播放器下方，不遮挡画面，非全屏时取代 video.js 自带控制条）**
 - 播放 / 暂停按钮（▶ / ⏸，`ended` 后点它从头重播）
 - 时间显示 `当前 / 总时长`（mm:ss，未就绪显示 `--:--`）
 - 可拖动进度条（拖动中显示预览时间、不被 `timeupdate` 拉回）
@@ -74,6 +78,13 @@
 - 单文件、无构建、无外部依赖，直接由 Tampermonkey 加载。
 
 ## Changelog
+
+### 7.3
+
+- 新增豆瓣播放页广告位屏蔽：锁空 `DoubanAdSlots` / `DoubanAdRequest`（`@grant unsafeWindow`）、清理 `dale_movie_*` 广告节点 + MutationObserver、CSS 隐藏、捕获阶段 `play` 监听把非主播放器媒体静音 + 暂停
+- 界面统一：非全屏隐藏 video.js 自带控制条（只留 `#db-control-bar`），全屏时恢复 video.js 自带条；去掉 ⌨️ 图标/悬浮提示，`? 帮助` 按钮与 `?` 键打开完整快捷键面板
+- 第二行整理成「左：连续播放 / 右：倍速、画中画、复制直链、? 帮助」单行右对齐；深色控制条重绘（圆角、hover/active 过渡、主色播放键、分隔线、等宽数字时间）
+- 窄屏 ≤768px 适配（进度条独占一行、按钮 40px、音量 84px）
 
 ### 7.2
 

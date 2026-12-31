@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      7.2
-// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度、音量滑块、全屏）、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
+// @version      7.3
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度、音量滑块、全屏）、屏蔽播放页广告位、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
 // @grant        GM_addStyle
 // @grant        GM_setClipboard
+// @grant        unsafeWindow
 // @homepageURL  https://github.com/hahapkpk/douban-trailer-player-userscript
 // @supportURL   https://github.com/hahapkpk/douban-trailer-player-userscript/issues
 // @downloadURL  https://raw.githubusercontent.com/hahapkpk/douban-trailer-player-userscript/main/douban-trailer-player.user.js
@@ -495,6 +496,113 @@
         return document.querySelector('video.vjs-tech, #player video');
     }
 
+    // =========================================================================
+    // v7.3 广告屏蔽（豆瓣播放页广告位 dale_movie_* & 非主播放器媒体出声）
+    //   - 页面 inline script 在解析阶段把广告槽写进 window.DoubanAdSlots / DoubanAdRequest，
+    //     再异步加载 ad.release.js 去投放；本脚本 document-end 立刻把槽位锁空，广告脚本读到空数组。
+    //   - 另有 CSS 兑底隐藏 + MutationObserver 清理 + 捕获阶段 play 监听：任何非主播放器的
+    //     <video>/<audio> 一旦开播就静音 + 暂停（媒体事件不冒泡，但捕获阶段能收到）。
+    // =========================================================================
+    const pageWin = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
+
+    function neutralizeDoubanAds() {
+        try {
+            // 把 DoubanAdSlots 换成「读永远返回空数组、写全部丢弃」的访问器：
+            // 页面后面再执行 (DoubanAdSlots || []).concat(slots) 也写不进去。
+            if (!pageWin.__dbAdSlotLocked) {
+                try {
+                    Object.defineProperty(pageWin, 'DoubanAdSlots', {
+                        configurable: true,
+                        get() { return []; },
+                        set() { /* 丢弃页面写入的广告槽位 */ }
+                    });
+                    pageWin.__dbAdSlotLocked = true;
+                } catch (e) { /* 不可配置就退回普通清空 */ }
+            }
+            const slots = pageWin.DoubanAdSlots;
+            if (Array.isArray(slots)) slots.length = 0;
+            try { pageWin.DoubanAdSlots = []; } catch (e) {}
+            try { pageWin.DoubanAdRequest = null; } catch (e) {}
+            ['DoubanAdGet', 'DoubanAdLoaders'].forEach(name => {
+                if (pageWin[name]) { try { pageWin[name] = null; } catch (e) {} }
+            });
+        } catch (e) { /* 还有 CSS / observer 兜底 */ }
+    }
+
+    function isAdElement(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if ((el.id || '').indexOf('dale_movie_') === 0) return true;
+        if (el.tagName === 'IFRAME') {
+            const name = el.getAttribute('name') || '';
+            const src = el.getAttribute('src') || '';
+            if (/dale_movie/i.test(name)) return true;
+            if (/erebor\.douban\.com/i.test(src)) return true;
+        }
+        return false;
+    }
+
+    function purgeAdNodes(root) {
+        const scope = (root && root.querySelectorAll) ? root : document;
+        try {
+            scope.querySelectorAll('[id^="dale_movie_"]').forEach(el => { try { el.remove(); } catch (e) {} });
+            scope.querySelectorAll('iframe').forEach(f => { if (isAdElement(f)) { try { f.remove(); } catch (e) {} } });
+        } catch (e) {}
+    }
+
+    function muteIfNotMainMedia(el) {
+        if (!el || el.nodeType !== 1) return;
+        if (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO') return;
+        const main = getVideoElement();
+        if (main && el === main) return;
+        try { el.muted = true; if (!el.paused) el.pause(); } catch (e) {}
+    }
+
+    function setupAdBlock() {
+        neutralizeDoubanAds();
+        purgeAdNodes(document);
+
+        // 观察后续插入的广告节点 / 非主播放器媒体
+        try {
+            const observer = new MutationObserver((mutations) => {
+                for (const m of mutations) {
+                    for (const node of m.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isAdElement(node)) { try { node.remove(); } catch (e) {} continue; }
+                        if (!node.querySelectorAll) continue;
+                        if (node.querySelector('[id^="dale_movie_"]')) purgeAdNodes(node);
+                        node.querySelectorAll('video, audio').forEach(muteIfNotMainMedia);
+                    }
+                }
+                // 广告脚本若又把槽位写回来，顺手再锁一次
+                if (Array.isArray(pageWin.DoubanAdSlots) && pageWin.DoubanAdSlots.length) neutralizeDoubanAds();
+            });
+            observer.observe(document.documentElement || document, { childList: true, subtree: true });
+        } catch (e) {}
+
+        // 捕获阶段监听 play：媒体事件不冒泡，但捕获能收到；非主播放器的 video/audio 立刻静音 + 暂停
+        document.addEventListener('play', (e) => {
+            const t = e.target;
+            if (!t || (t.tagName !== 'VIDEO' && t.tagName !== 'AUDIO')) return;
+            const main = getVideoElement();
+            if (main && t === main) return;
+            try { t.muted = true; t.pause(); } catch (err) {}
+            console.log('已屏蔽非主播放器的媒体播放:', t.tagName, t.id || t.className || '');
+        }, true);
+
+        // 广告位样式兑底（尽早）
+        GM_addStyle(`
+            [id^="dale_movie_"],
+            iframe[name^="dale_movie_"],
+            iframe[src*="erebor.douban.com"] {
+                display: none !important;
+                visibility: hidden !important;
+                width: 0 !important;
+                height: 0 !important;
+                pointer-events: none !important;
+            }
+        `);
+    }
+
     // 初始化和配置播放器
     async function initializePlayer() {
         showScriptStatus('正在增强播放器...');
@@ -593,13 +701,6 @@
                     <span>连续播放</span>
                 </label>
                 <div class="db-actions" id="db-actions"></div>
-                <div class="db-keyboard-tips">
-                    <div class="db-keyboard-icon" title="快捷键帮助（?）">⌨️</div>
-                    <div class="db-keyboard-tooltip">
-                        <h4>键盘快捷键（按 ? 看全部）</h4>
-                        <div class="db-tooltip-body">${shortcutListHtml()}</div>
-                    </div>
-                </div>
             </div>
         `;
 
@@ -713,12 +814,6 @@
                     // 失焦：避免焦点留在 checkbox 上导致后续快捷键被 INPUT 守卫拦掉
                     this.blur();
                 });
-            }
-
-            // 点击 ⌨️ 图标也能打开帮助面板
-            const keyboardIcon = controlsDiv.querySelector('.db-keyboard-icon');
-            if (keyboardIcon) {
-                keyboardIcon.addEventListener('click', () => toggleHelp());
             }
         }
     }
@@ -2126,19 +2221,20 @@
                 width: 340px !important;
             }
 
-            /* ===== v7.2 常驻控制条（#db-control-bar） ===== */
+            /* ===== v7.2 常驻控制条（#db-control-bar）· v7.3 视觉统一 ===== */
             .db-player-controls.db-control-bar {
                 display: flex !important;
                 flex-direction: column !important;
                 align-items: stretch !important;
                 justify-content: flex-start !important;
-                gap: 8px !important;
+                gap: 10px !important;
                 max-width: 1440px !important;
                 margin: 10px auto !important;
-                padding: 10px 12px !important;
-                background: #222 !important;
+                padding: 10px 14px !important;
+                background: #1e1f22 !important;
                 color: #ddd !important;
-                border-radius: 6px !important;
+                border: 1px solid #303238 !important;
+                border-radius: 8px !important;
                 box-sizing: border-box !important;
                 box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25) !important;
                 font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
@@ -2156,9 +2252,11 @@
                 display: flex !important;
                 align-items: center !important;
                 justify-content: space-between !important;
-                gap: 8px !important;
+                gap: 10px !important;
                 flex-wrap: wrap !important;
                 width: 100% !important;
+                padding-top: 8px !important;
+                border-top: 1px solid #2c2e33 !important;
             }
 
             .db-ctrl-btn {
@@ -2166,28 +2264,45 @@
                 align-items: center !important;
                 justify-content: center !important;
                 min-width: 36px !important;
-                height: 32px !important;
+                height: 34px !important;
                 padding: 0 8px !important;
-                border: 1px solid #444 !important;
-                border-radius: 4px !important;
-                background: #2e2e2e !important;
-                color: #eee !important;
-                font-size: 14px !important;
+                border: 1px solid #3a3c42 !important;
+                border-radius: 6px !important;
+                background: #2a2b30 !important;
+                color: #e8e8ec !important;
+                font-size: 13.5px !important;
                 line-height: 1 !important;
                 cursor: pointer !important;
                 font-family: inherit !important;
                 box-sizing: border-box !important;
                 flex: 0 0 auto !important;
+                transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
             }
 
             .db-ctrl-btn:hover {
-                background: #3a3a3a !important;
-                border-color: #5a8bb5 !important;
+                background: #34363c !important;
+                border-color: #4d7fa6 !important;
                 color: #fff !important;
             }
 
+            .db-ctrl-btn:active {
+                background: #3d4046 !important;
+            }
+
             #db-play-btn {
-                min-width: 44px !important;
+                min-width: 46px !important;
+                background: #3377aa !important;
+                border-color: #3377aa !important;
+                color: #fff !important;
+            }
+
+            #db-play-btn:hover {
+                background: #3b87c0 !important;
+                border-color: #3b87c0 !important;
+            }
+
+            #db-play-btn:active {
+                background: #2e6c9a !important;
             }
 
             #db-play-btn svg {
@@ -2197,18 +2312,19 @@
 
             .db-time {
                 flex: 0 0 auto !important;
-                font-size: 13px !important;
+                font-size: 12.5px !important;
                 font-variant-numeric: tabular-nums !important;
-                color: #ccc !important;
+                letter-spacing: 0.3px !important;
+                color: #b6b8c0 !important;
                 white-space: nowrap !important;
                 min-width: 96px !important;
                 text-align: center !important;
             }
 
             .db-range {
-                accent-color: #4a90c2 !important;
+                accent-color: #4a9ad4 !important;
                 cursor: pointer !important;
-                height: 24px !important;
+                height: 26px !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 background: transparent !important;
@@ -2227,41 +2343,70 @@
                 width: 96px !important;
             }
 
-            /* 深色控制条里的旧元素配色 */
+            /* 第二行：连续播放 + 右侧按钮组 */
             .db-control-bar .db-continuous-play-label {
-                color: #ddd !important;
+                display: inline-flex !important;
+                align-items: center !important;
+                gap: 6px !important;
+                color: #cfd1d8 !important;
                 font-size: 13px !important;
+                cursor: pointer !important;
+                user-select: none !important;
+                flex: 0 0 auto !important;
             }
 
             .db-control-bar .db-continuous-play-label input {
-                accent-color: #4a90c2 !important;
-            }
-
-            .db-control-bar .db-actions {
+                accent-color: #4a9ad4 !important;
                 margin: 0 !important;
             }
 
+            .db-control-bar .db-actions {
+                display: flex !important;
+                align-items: center !important;
+                gap: 8px !important;
+                flex-wrap: wrap !important;
+                margin: 0 0 0 auto !important;
+                justify-content: flex-end !important;
+            }
+
             .db-control-bar .db-action-btn {
-                background: #2e2e2e !important;
-                border-color: #444 !important;
-                color: #ddd !important;
+                height: 30px !important;
+                padding: 0 12px !important;
+                border: 1px solid #3a3c42 !important;
+                border-radius: 6px !important;
+                background: transparent !important;
+                color: #cfd1d8 !important;
+                font-size: 12.5px !important;
+                line-height: 1 !important;
+                cursor: pointer !important;
+                font-family: inherit !important;
+                box-sizing: border-box !important;
+                transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
             }
 
             .db-control-bar .db-action-btn:hover {
-                background: #3a3a3a !important;
-                border-color: #5a8bb5 !important;
+                background: #2e3036 !important;
+                border-color: #4d7fa6 !important;
                 color: #fff !important;
             }
 
-            .db-control-bar .db-keyboard-icon {
-                background: #2e2e2e !important;
+            .db-control-bar .db-action-btn:active {
+                background: #363941 !important;
             }
 
-            .db-control-bar .db-keyboard-icon:hover {
-                background: #3a3a3a !important;
+            #db-rate-btn {
+                min-width: 54px !important;
+                font-variant-numeric: tabular-nums !important;
             }
 
-            /* 窄屏：进度条独占一行，触控目标放大 */
+            /* v7.3：非全屏时隐藏 video.js 自带控制条（下方 #db-control-bar 已覆盖全部功能）；全屏时保留它 */
+            .video-js:not(:fullscreen) .vjs-control-bar {
+                display: none !important;
+                visibility: hidden !important;
+                opacity: 0 !important;
+            }
+
+            /* 窄屏：进度条独占一行，触控目标放大，第二行可换行 */
             @media (max-width: 768px) {
                 .db-control-bar .db-ctrl-btn {
                     height: 40px !important;
@@ -2290,6 +2435,15 @@
 
                 .db-control-bar .db-secondary-row {
                     justify-content: flex-start !important;
+                }
+
+                .db-control-bar .db-actions {
+                    margin-left: 0 !important;
+                    justify-content: flex-start !important;
+                }
+
+                .db-control-bar .db-action-btn {
+                    height: 36px !important;
                 }
             }
         `);
@@ -2486,6 +2640,10 @@
     function initialize() {
         console.log('开始初始化播放器增强脚本...');
 
+        // v7.3：广告槽位再锁一次（脚本若在 inline script 之前跑过，这里兑底）+ 清掉已插入的广告节点
+        neutralizeDoubanAds();
+        purgeAdNodes(document);
+
         // 添加样式
         addLabelStyles();
 
@@ -2502,6 +2660,9 @@
             console.error('播放器初始化失败:', error);
         });
     }
+
+    // v7.3：广告屏蔽尽早启动（document-end 时 inline script 已写好槽位，ad.release.js 异步还没跑）
+    setupAdBlock();
 
     // 立即执行脚本
     if (document.readyState === 'loading') {
