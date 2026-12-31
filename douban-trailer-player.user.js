@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      7.1
-// @description  优化豆瓣电影预告片播放器布局和控制栏显示：双击全屏、控制栏自动隐藏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
+// @version      7.2
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度、音量滑块、全屏）、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
 // @grant        GM_addStyle
@@ -574,20 +574,31 @@
             return;
         }
 
-        // 创建控制按钮
+        // 创建控制条
         const controlsDiv = document.createElement('div');
-        controlsDiv.className = 'db-player-controls';
+        controlsDiv.className = 'db-player-controls db-control-bar';
+        controlsDiv.id = 'db-control-bar';
         controlsDiv.innerHTML = `
-            <label class="db-continuous-play-label">
-                <input type="checkbox" id="db-continuous-play-toggle" ${autoPlayNextVideo ? 'checked' : ''}>
-                <span>连续播放</span>
-            </label>
-            <div class="db-actions" id="db-actions"></div>
-            <div class="db-keyboard-tips">
-                <div class="db-keyboard-icon" title="快捷键帮助（?）">⌨️</div>
-                <div class="db-keyboard-tooltip">
-                    <h4>键盘快捷键（按 ? 看全部）</h4>
-                    <div class="db-tooltip-body">${shortcutListHtml()}</div>
+            <div class="db-transport-row">
+                <button type="button" id="db-play-btn" class="db-ctrl-btn" title="播放/暂停（空格）" aria-label="播放"></button>
+                <span id="db-time" class="db-time" title="当前时间 / 总时长">--:-- / --:--</span>
+                <input type="range" id="db-seek" class="db-range db-seek" min="0" max="1000" step="1" value="0" aria-label="播放进度" title="拖动跳转">
+                <button type="button" id="db-mute-btn" class="db-ctrl-btn" title="静音/取消静音（M）" aria-label="静音">🔊</button>
+                <input type="range" id="db-volume" class="db-range db-volume" min="0" max="100" step="1" value="100" aria-label="音量" title="音量">
+                <button type="button" id="db-fullscreen-btn" class="db-ctrl-btn db-fs-btn" title="全屏/退出全屏（F）">全屏</button>
+            </div>
+            <div class="db-secondary-row">
+                <label class="db-continuous-play-label">
+                    <input type="checkbox" id="db-continuous-play-toggle" ${autoPlayNextVideo ? 'checked' : ''}>
+                    <span>连续播放</span>
+                </label>
+                <div class="db-actions" id="db-actions"></div>
+                <div class="db-keyboard-tips">
+                    <div class="db-keyboard-icon" title="快捷键帮助（?）">⌨️</div>
+                    <div class="db-keyboard-tooltip">
+                        <h4>键盘快捷键（按 ? 看全部）</h4>
+                        <div class="db-tooltip-body">${shortcutListHtml()}</div>
+                    </div>
                 </div>
             </div>
         `;
@@ -2036,9 +2047,14 @@
                 font-size: 13px !important;
             }
 
-            /* 连播倒计时 */
+            /* 连播倒计时：点透（pointer-events:none），不遮挡下方常驻控制条；卡片本身可点 */
             #db-countdown.db-overlay {
-                background: rgba(0, 0, 0, 0.35) !important;
+                background: rgba(0, 0, 0, 0.18) !important;
+                pointer-events: none !important;
+            }
+
+            #db-countdown .db-countdown-card {
+                pointer-events: auto !important;
             }
 
             .db-countdown-card {
@@ -2109,10 +2125,349 @@
             .db-keyboard-tooltip {
                 width: 340px !important;
             }
+
+            /* ===== v7.2 常驻控制条（#db-control-bar） ===== */
+            .db-player-controls.db-control-bar {
+                display: flex !important;
+                flex-direction: column !important;
+                align-items: stretch !important;
+                justify-content: flex-start !important;
+                gap: 8px !important;
+                max-width: 1440px !important;
+                margin: 10px auto !important;
+                padding: 10px 12px !important;
+                background: #222 !important;
+                color: #ddd !important;
+                border-radius: 6px !important;
+                box-sizing: border-box !important;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25) !important;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+            }
+
+            .db-transport-row {
+                display: flex !important;
+                align-items: center !important;
+                gap: 10px !important;
+                flex-wrap: wrap !important;
+                width: 100% !important;
+            }
+
+            .db-secondary-row {
+                display: flex !important;
+                align-items: center !important;
+                justify-content: space-between !important;
+                gap: 8px !important;
+                flex-wrap: wrap !important;
+                width: 100% !important;
+            }
+
+            .db-ctrl-btn {
+                display: inline-flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                min-width: 36px !important;
+                height: 32px !important;
+                padding: 0 8px !important;
+                border: 1px solid #444 !important;
+                border-radius: 4px !important;
+                background: #2e2e2e !important;
+                color: #eee !important;
+                font-size: 14px !important;
+                line-height: 1 !important;
+                cursor: pointer !important;
+                font-family: inherit !important;
+                box-sizing: border-box !important;
+                flex: 0 0 auto !important;
+            }
+
+            .db-ctrl-btn:hover {
+                background: #3a3a3a !important;
+                border-color: #5a8bb5 !important;
+                color: #fff !important;
+            }
+
+            #db-play-btn {
+                min-width: 44px !important;
+            }
+
+            #db-play-btn svg {
+                display: block !important;
+                pointer-events: none !important;
+            }
+
+            .db-time {
+                flex: 0 0 auto !important;
+                font-size: 13px !important;
+                font-variant-numeric: tabular-nums !important;
+                color: #ccc !important;
+                white-space: nowrap !important;
+                min-width: 96px !important;
+                text-align: center !important;
+            }
+
+            .db-range {
+                accent-color: #4a90c2 !important;
+                cursor: pointer !important;
+                height: 24px !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                background: transparent !important;
+                box-sizing: border-box !important;
+                min-width: 0 !important;
+            }
+
+            input.db-seek {
+                flex: 1 1 200px !important;
+                width: auto !important;
+                min-width: 120px !important;
+            }
+
+            input.db-volume {
+                flex: 0 0 96px !important;
+                width: 96px !important;
+            }
+
+            /* 深色控制条里的旧元素配色 */
+            .db-control-bar .db-continuous-play-label {
+                color: #ddd !important;
+                font-size: 13px !important;
+            }
+
+            .db-control-bar .db-continuous-play-label input {
+                accent-color: #4a90c2 !important;
+            }
+
+            .db-control-bar .db-actions {
+                margin: 0 !important;
+            }
+
+            .db-control-bar .db-action-btn {
+                background: #2e2e2e !important;
+                border-color: #444 !important;
+                color: #ddd !important;
+            }
+
+            .db-control-bar .db-action-btn:hover {
+                background: #3a3a3a !important;
+                border-color: #5a8bb5 !important;
+                color: #fff !important;
+            }
+
+            .db-control-bar .db-keyboard-icon {
+                background: #2e2e2e !important;
+            }
+
+            .db-control-bar .db-keyboard-icon:hover {
+                background: #3a3a3a !important;
+            }
+
+            /* 窄屏：进度条独占一行，触控目标放大 */
+            @media (max-width: 768px) {
+                .db-control-bar .db-ctrl-btn {
+                    height: 40px !important;
+                    min-width: 40px !important;
+                }
+
+                .db-control-bar input.db-seek {
+                    flex: 1 1 100% !important;
+                    order: 10 !important;
+                    min-width: 0 !important;
+                }
+
+                .db-control-bar input.db-volume {
+                    flex: 0 0 84px !important;
+                    width: 84px !important;
+                    min-width: 0 !important;
+                }
+
+                .db-control-bar .db-range {
+                    height: 32px !important;
+                }
+
+                .db-control-bar .db-time {
+                    min-width: 86px !important;
+                }
+
+                .db-control-bar .db-secondary-row {
+                    justify-content: flex-start !important;
+                }
+            }
         `);
     }
 
-    // ---- 所有 v7.1 功能的统一入口（initializePlayer 尾部调用一次）----
+    // =========================================================================
+    // v7.2 常驻控制条：播放/暂停、时间、进度条、音量滑块、全屏
+    //   元素由 addContinuousPlayControls 建好（#db-control-bar），initFeatures 里接上
+    // =========================================================================
+    const ICON_PLAY = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+    const ICON_PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+    let seekDragging = false; // 进度条拖动中：timeupdate 不能把滑块拉回去
+
+    function fmtTime(sec) {
+        if (!Number.isFinite(sec) || sec < 0) return '--:--';
+        const total = Math.floor(sec);
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        const mm = String(m).padStart(2, '0');
+        const ss = String(s).padStart(2, '0');
+        return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+    }
+
+    function updatePlayButton() {
+        const btn = document.getElementById('db-play-btn');
+        const p = getVideoElement();
+        if (!btn || !p) return;
+        const playing = !p.paused && !p.ended;
+        if (btn.dataset.state !== (playing ? 'playing' : 'paused')) {
+            btn.dataset.state = playing ? 'playing' : 'paused';
+            btn.innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+        }
+        btn.title = playing ? '暂停（空格）' : '播放（空格）';
+        btn.setAttribute('aria-label', playing ? '暂停' : '播放');
+    }
+
+    function updateTimeUI() {
+        const p = getVideoElement();
+        if (!p) return;
+        const dur = p.duration;
+        const timeEl = document.getElementById('db-time');
+        const seek = document.getElementById('db-seek');
+        // 拖动中：时间文本和滑块都不动（保留 input 事件里写的预览值），松手 commitSeek 后再恢复同步
+        if (timeEl && !seekDragging) {
+            const txt = `${fmtTime(p.currentTime)} / ${fmtTime(dur)}`;
+            if (timeEl.textContent !== txt) timeEl.textContent = txt;
+        }
+        if (seek && !seekDragging && Number.isFinite(dur) && dur > 0) {
+            const v = String(Math.round(Math.min(1, Math.max(0, p.currentTime / dur)) * 1000));
+            if (seek.value !== v) seek.value = v;
+        }
+    }
+
+    function updateVolumeUI() {
+        const p = getVideoElement();
+        const muteBtn = document.getElementById('db-mute-btn');
+        const vol = document.getElementById('db-volume');
+        if (!p || !muteBtn || !vol) return;
+        const v = String(Math.round(Math.min(1, Math.max(0, p.volume)) * 100));
+        if (vol.value !== v) vol.value = v;
+        const silent = p.muted || p.volume === 0;
+        const icon = silent ? '🔇' : '🔊';
+        if (muteBtn.textContent !== icon) muteBtn.textContent = icon;
+        muteBtn.title = silent ? '取消静音（M）' : '静音（M）';
+        muteBtn.setAttribute('aria-label', silent ? '取消静音' : '静音');
+    }
+
+    function updateFullscreenButton() {
+        const btn = document.getElementById('db-fullscreen-btn');
+        if (!btn) return;
+        const txt = document.fullscreenElement ? '退出全屏' : '全屏';
+        if (btn.textContent !== txt) btn.textContent = txt;
+    }
+
+    function initTransportBar(player) {
+        const bar = document.getElementById('db-control-bar');
+        if (!bar || bar.dataset.dbTransport === '1') return;
+        bar.dataset.dbTransport = '1';
+
+        const playBtn = document.getElementById('db-play-btn');
+        const timeEl = document.getElementById('db-time');
+        const seek = document.getElementById('db-seek');
+        const muteBtn = document.getElementById('db-mute-btn');
+        const vol = document.getElementById('db-volume');
+        const fsBtn = document.getElementById('db-fullscreen-btn');
+
+        // 1) 播放/暂停（ended 状态点它从头重播）
+        playBtn.addEventListener('click', () => {
+            const p = getVideoElement();
+            playBtn.blur();
+            if (!p) return;
+            if (p.paused || p.ended) {
+                if (p.ended) {
+                    // 用户主动重播：取消还没到点的连播倒计时
+                    cancelCountdown();
+                    try { p.currentTime = 0; } catch (e) {}
+                }
+                p.play().catch(err => console.warn('播放失败:', err));
+            } else {
+                p.pause();
+            }
+        });
+
+        // 2) 进度条：拖动中 seekDragging=true（timeupdate 不覆盖滑块），松手（change/pointerup）才提交 seek
+        const commitSeek = () => {
+            const p = getVideoElement();
+            if (p) {
+                const dur = p.duration;
+                if (Number.isFinite(dur) && dur > 0) {
+                    const target = (Number(seek.value) / 1000) * dur;
+                    if (Number.isFinite(target)) p.currentTime = Math.min(dur, Math.max(0, target));
+                }
+            }
+            seekDragging = false;
+            seek.blur();
+            updateTimeUI();
+        };
+        seek.addEventListener('input', () => {
+            const p = getVideoElement();
+            if (!p) return;
+            seekDragging = true;
+            const dur = p.duration;
+            if (timeEl) {
+                const target = Number.isFinite(dur) && dur > 0 ? (Number(seek.value) / 1000) * dur : NaN;
+                timeEl.textContent = `${fmtTime(target)} / ${fmtTime(dur)}`;
+            }
+        });
+        seek.addEventListener('change', commitSeek);
+        seek.addEventListener('pointerup', () => { if (seekDragging) commitSeek(); });
+        seek.addEventListener('pointercancel', () => { seekDragging = false; updateTimeUI(); });
+
+        // 3) 静音按钮
+        muteBtn.addEventListener('click', () => {
+            const p = getVideoElement();
+            muteBtn.blur();
+            if (!p) return;
+            p.muted = !p.muted;
+        });
+
+        // 4) 音量滑块（静音时拖滑块 → 先解除静音）
+        vol.addEventListener('input', () => {
+            const p = getVideoElement();
+            if (!p) return;
+            if (p.muted) p.muted = false;
+            p.volume = Math.min(1, Math.max(0, Number(vol.value) / 100));
+            updateVolumeUI();
+        });
+        vol.addEventListener('change', () => vol.blur());
+
+        // 5) 全屏按钮（复用 v7.0 的 toggleFullscreen）
+        fsBtn.addEventListener('click', () => {
+            fsBtn.blur();
+            toggleFullscreen(getFullscreenContainer(getVideoElement()));
+        });
+
+        // 6) 状态同步
+        const sync = () => {
+            updatePlayButton();
+            updateTimeUI();
+            updateVolumeUI();
+        };
+        ['play', 'playing', 'pause', 'ended', 'timeupdate', 'durationchange',
+            'loadedmetadata', 'seeked', 'emptied', 'volumechange', 'ratechange'].forEach(ev => {
+            player.addEventListener(ev, sync);
+        });
+        // ended 后用户又点播放 / 按空格重播：取消还没到点的连播倒计时，别 3 秒后被强跳走
+        player.addEventListener('play', () => { if (countdown) cancelCountdown(); });
+        document.addEventListener('fullscreenchange', updateFullscreenButton);
+
+        // 初始状态
+        updatePlayButton();
+        updateTimeUI();
+        updateVolumeUI();
+        updateFullscreenButton();
+    }
+
+    // ---- 所有 v7.1+ 功能的统一入口（initializePlayer 尾部调用一次）----
     function initFeatures(player) {
         if (featuresInited) return;
         featuresInited = true;
@@ -2124,6 +2479,7 @@
         initPip(player);
         initAutoScroll();
         initOverlayFullscreenSync();
+        initTransportBar(player);
     }
 
     // 初始化函数
