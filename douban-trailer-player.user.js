@@ -1,0 +1,2156 @@
+// ==UserScript==
+// @name         豆瓣电影预告片播放器优化
+// @namespace    http://tampermonkey.net/
+// @version      7.1
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：双击全屏、控制栏自动隐藏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
+// @author       Flywind
+// @match        https://movie.douban.com/trailer/*
+// @grant        GM_addStyle
+// @grant        GM_setClipboard
+// @homepageURL  https://github.com/hahapkpk/douban-trailer-player-userscript
+// @supportURL   https://github.com/hahapkpk/douban-trailer-player-userscript/issues
+// @downloadURL  https://raw.githubusercontent.com/hahapkpk/douban-trailer-player-userscript/main/douban-trailer-player.user.js
+// @updateURL    https://raw.githubusercontent.com/hahapkpk/douban-trailer-player-userscript/main/douban-trailer-player.user.js
+// @license      MIT
+// @run-at       document-end
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // 添加样式
+    GM_addStyle(`
+        /* 页面布局优化 */
+        #content {
+            width: 100% !important;
+            max-width: 1600px !important;
+            margin: 0 auto !important;
+            padding: 10px !important;
+            box-sizing: border-box !important;
+        }
+
+        /* 优化播放器容器 */
+        #player {
+            width: 100% !important;
+            height: 0 !important;
+            padding-bottom: 56.25% !important;  /* 16:9比例 */
+            position: relative !important;
+            background: #000 !important;
+            margin: 0 auto 20px !important;
+            cursor: pointer !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+            border-radius: 8px !important;
+            overflow: hidden !important;
+            max-width: 1440px !important;  /* 增大最大宽度 */
+        }
+
+        /* 视频元素样式 */
+        .video-js {
+            position: absolute !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            background-color: #000 !important;
+        }
+
+        /* 控制栏样式 */
+        .video-js .vjs-control-bar {
+            visibility: visible !important;
+            opacity: 1 !important;
+            display: flex !important;
+            position: absolute !important;
+            bottom: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            background-color: rgba(0, 0, 0, 0.7) !important;
+            height: 40px !important;
+            z-index: 2147483647 !important;
+            padding: 0 10px !important;
+            transition: opacity 0.3s ease-in-out !important;
+        }
+
+        /* 隐藏控制栏时的样式 */
+        .video-js.vjs-user-inactive .vjs-control-bar {
+            opacity: 0 !important;
+            visibility: hidden !important;
+            transition: opacity 0.3s ease-in-out !important;
+        }
+
+        /* 鼠标移动时显示控制栏 */
+        .video-js.vjs-user-active .vjs-control-bar {
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+
+        /* 进度条样式 */
+        .video-js .vjs-progress-control {
+            position: absolute !important;
+            width: 100% !important;
+            height: 5px !important;
+            bottom: 40px !important;
+            background: rgba(0, 0, 0, 0.5) !important;
+            transition: height 0.2s !important;
+        }
+
+        .video-js .vjs-progress-control:hover {
+            height: 10px !important;
+            transform: translateY(2.5px);
+        }
+
+        /* 视频列表容器样式 */
+        #video-list {
+            width: 100% !important;
+            max-width: 1200px !important;
+            margin: 10px auto !important;
+            position: relative !important;
+            overflow: visible !important;
+            height: auto !important;
+            min-height: 0 !important;
+            padding: 0 !important;
+            background: transparent !important;
+        }
+
+        #video-list-wp {
+            display: flex !important;
+            flex-wrap: nowrap !important;
+            gap: 10px !important;
+            padding: 0 40px !important;
+            margin: 0 !important;
+            position: relative !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            scrollbar-width: thin !important;
+            scrollbar-color: rgba(0, 0, 0, 0.2) transparent !important;
+            -webkit-overflow-scrolling: touch !important;
+            height: auto !important;
+            min-height: 0 !important;
+            background: transparent !important;
+            z-index: 1 !important;
+        }
+
+        /* 自定义滚动条样式 */
+        #video-list-wp::-webkit-scrollbar {
+            height: 6px !important;
+            background: transparent !important;
+        }
+
+        #video-list-wp::-webkit-scrollbar-thumb {
+            background: rgba(0, 0, 0, 0.2) !important;
+            border-radius: 3px !important;
+        }
+
+        #video-list-wp::-webkit-scrollbar-track {
+            background: transparent !important;
+        }
+
+        /* 列表项基础样式 */
+        .video-list-col {
+            display: flex !important;
+            flex: 0 0 auto !important;
+            gap: 10px !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            list-style: none !important;
+            background: transparent !important;
+        }
+
+        /* 单个视频项样式 */
+        .video-list-col li {
+            position: relative !important;
+            width: 180px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: transparent !important;
+            border-radius: 4px !important;
+            overflow: hidden !important;
+            transition: all 0.2s ease !important;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1) !important;
+        }
+
+        /* 缩略图容器样式 */
+        .video-list-col li a.pr-video {
+            display: block !important;
+            position: relative !important;
+            text-decoration: none !important;
+            background: transparent !important;
+            width: 100% !important;
+            height: auto !important;
+            overflow: hidden !important;
+        }
+
+        /* 缩略图样式 */
+        .video-list-col li a.pr-video img {
+            display: block !important;
+            width: 180px !important;
+            height: 101px !important;
+            object-fit: cover !important;
+            border-radius: 4px 4px 0 0 !important;
+            margin: 0 !important;
+            border: none !important;
+            transition: transform 0.3s ease !important;
+            backface-visibility: hidden !important;
+            transform: translateZ(0) !important;
+        }
+
+        /* 时长标签样式 */
+        .video-list-col li em {
+            position: absolute !important;
+            right: 8px !important;
+            bottom: 44px !important;
+            background: rgba(0, 0, 0, 0.75) !important;
+            color: #fff !important;
+            padding: 2px 6px !important;
+            font-size: 12px !important;
+            line-height: 1.5 !important;
+            border-radius: 3px !important;
+            font-style: normal !important;
+            z-index: 3 !important;
+            font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif !important;
+            backdrop-filter: blur(4px) !important;
+            -webkit-backdrop-filter: blur(4px) !important;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2) !important;
+            opacity: 0.9 !important;
+            transition: opacity 0.2s ease !important;
+        }
+
+        /* 悬停效果 */
+        .video-list-col li:hover {
+            transform: translateY(-2px) !important;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15) !important;
+        }
+
+        .video-list-col li:hover a.pr-video img {
+            transform: scale(1.05) !important;
+        }
+
+        .video-list-col li:hover em {
+            opacity: 1 !important;
+        }
+
+        /* 标题样式优化 */
+        .video-list-col li a.pr-video strong {
+            display: block !important;
+            width: 100% !important;
+            font-size: 13px !important;
+            line-height: 1.5 !important;
+            color: #37a !important;
+            padding: 8px 10px !important;
+            margin: 0 !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+            font-weight: normal !important;
+            font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif !important;
+            text-decoration: none !important;
+            background: #fff !important;
+            position: relative !important;
+            z-index: 2 !important;
+            visibility: visible !important;
+            opacity: 1 !important;
+            border-radius: 0 0 4px 4px !important;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1) !important;
+            transition: all 0.2s ease !important;
+        }
+
+        /* 直接为标题容器应用额外样式 */
+        .pr-video strong,
+        .video-list-col li strong,
+        .video-list-col li a strong {
+            display: block !important;
+            visibility: visible !important;
+            opacity: 1 !important;
+            z-index: 999 !important;
+            pointer-events: auto !important;
+            position: relative !important;
+        }
+
+        /* 当前播放项样式 */
+        .video-list-col li.sellect {
+            box-shadow: 0 0 0 2px #37a, 0 4px 12px rgba(0,0,0,0.15) !important;
+        }
+
+        .video-list-col li.sellect a.pr-video strong {
+            color: #37a !important;
+            font-weight: bold !important;
+            background-color: #f0f6fc !important;
+        }
+
+        .video-list-col li.sellect::after {
+            content: "正在播放" !important;
+            position: absolute !important;
+            top: 8px !important;
+            right: 8px !important;
+            background: rgba(0, 0, 0, 0.75) !important;
+            color: #fff !important;
+            padding: 2px 6px !important;
+            font-size: 12px !important;
+            line-height: 1.5 !important;
+            border-radius: 3px !important;
+            z-index: 3 !important;
+            font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif !important;
+            backdrop-filter: blur(4px) !important;
+            -webkit-backdrop-filter: blur(4px) !important;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2) !important;
+        }
+
+        /* 移除所有遮罩和覆盖 */
+        .video-list-col li *::before,
+        .video-list-col li *::after {
+            display: none !important;
+            content: none !important;
+            background: none !important;
+            opacity: 0 !important;
+            visibility: hidden !important;
+        }
+
+        /* 移除所有可能的背景遮罩 */
+        #video-list::after,
+        #video-list::before,
+        .video-list-col::after,
+        .video-list-col::before,
+        .video-list-col li::after,
+        .video-list-col li::before {
+            display: none !important;
+            content: none !important;
+            background: none !important;
+        }
+
+        /* 导航按钮样式 */
+        #video-list-op {
+            position: absolute !important;
+            top: 50% !important;
+            left: 0 !important;
+            right: 0 !important;
+            transform: translateY(-50%) !important;
+            z-index: 2 !important;
+            pointer-events: none !important;
+            height: 0 !important;
+        }
+
+        #video-list-op span {
+            width: 32px !important;
+            height: 32px !important;
+            background: rgba(255, 255, 255, 0.9) !important;
+            border-radius: 50% !important;
+            border: 1px solid #eee !important;
+            cursor: pointer !important;
+            position: absolute !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            transition: all 0.3s ease !important;
+            pointer-events: auto !important;
+            color: #666 !important;
+            font-family: monospace !important;
+            font-size: 18px !important;
+            user-select: none !important;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1) !important;
+            opacity: 0 !important;
+        }
+
+        #video-list:hover #video-list-op span {
+            opacity: 1 !important;
+        }
+
+        #video-list-op span:hover {
+            background: #fff !important;
+            color: #333 !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+        }
+
+        #video-list-op span.l {
+            left: 4px !important;
+        }
+
+        #video-list-op span.r {
+            right: 4px !important;
+        }
+
+        #video-list-op span.dis {
+            opacity: 0.5 !important;
+            cursor: not-allowed !important;
+            pointer-events: none !important;
+        }
+
+        /* 隐藏原有的错误显示 */
+        .vjs-error-display {
+            display: none !important;
+        }
+
+        /* 标题样式优化 */
+        h1 {
+            font-size: 24px !important;
+            margin: 10px 0 !important;
+            color: #333 !important;
+            font-weight: bold !important;
+        }
+
+        /* 优化移动端显示 */
+        @media (max-width: 768px) {
+            #content {
+                padding: 10px !important;
+            }
+
+            #video-list {
+                margin: 10px auto !important;
+            }
+
+            #video-list-wp {
+                padding: 0 20px !important;
+                gap: 10px !important;
+            }
+
+            .video-list-col {
+                gap: 10px !important;
+            }
+
+            .video-list-col li {
+                width: 140px !important;
+            }
+
+            .video-list-col li img {
+                width: 140px !important;
+                height: 79px !important;
+            }
+
+            #video-list-op span {
+                width: 28px !important;
+                height: 28px !important;
+                font-size: 16px !important;
+            }
+        }
+
+        /* 视频列表容器背景清除 */
+        #video-list,
+        #video-list-wp,
+        .video-list-col {
+            background: transparent !important;
+        }
+
+        .enhanced-title {
+            all: initial !important;
+            display: block !important;
+            visibility: visible !important;
+            opacity: 1 !important;
+            color: #111 !important;
+            background: transparent !important;
+            position: relative !important;
+            z-index: 999 !important;
+            text-align: left !important;
+            padding: 4px 0 !important;
+            margin: 4px 0 !important;
+            font-size: 13px !important;
+            line-height: 1.5 !important;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            width: 100% !important;
+            pointer-events: auto !important;
+            user-select: text !important;
+            cursor: text !important;
+        }
+
+        /* 全屏修正：元素自己进入全屏时，忽略外层 #player 的 padding-bottom 比例 hack，直接占满屏幕 */
+        .video-js:fullscreen,
+        .video-js:-webkit-full-screen {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            max-width: none !important;
+            max-height: none !important;
+            border-radius: 0 !important;
+        }
+
+        #player:fullscreen,
+        #player:-webkit-full-screen {
+            width: 100vw !important;
+            height: 100vh !important;
+            max-width: none !important;
+            padding-bottom: 0 !important;
+            border-radius: 0 !important;
+        }
+
+        #player:fullscreen .video-js,
+        #player:-webkit-full-screen .video-js {
+            position: absolute !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+        }
+    `);
+
+    // 添加全局错误日志（用 addEventListener，避免覆盖页面自己的 window.onerror）
+    window.addEventListener('error', function(event) {
+        console.log('脚本错误:', event.message, event.filename, event.lineno, event.colno, event.error);
+    });
+
+    // 取当前 video 元素。已实测：点列表里其他预告片是整页跳转（新页面、新 video 元素），
+    // 页面内不会换源重建 video；这里仍按需重新查询，防止元素被重建后旧引用失效。
+    function getVideoElement() {
+        return document.querySelector('video.vjs-tech, #player video');
+    }
+
+    // 初始化和配置播放器
+    async function initializePlayer() {
+        showScriptStatus('正在增强播放器...');
+
+        // 等待视频元素加载
+        const waitForPlayer = async () => {
+            const maxAttempts = 10;
+
+            // 寻找视频元素
+            for (let attempts = 0; attempts < maxAttempts; attempts++) {
+                const player = getVideoElement();
+
+                if (player) {
+                    console.log('找到视频元素:', player);
+                    return player;
+                }
+
+                console.log(`等待视频元素... (${attempts + 1}/${maxAttempts})`);
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+
+            throw new Error('未能找到视频元素');
+        };
+
+        try {
+            // 等待播放器加载
+            const player = await waitForPlayer();
+            console.log('播放器准备完成');
+
+            // 播放完成事件：只在开启「连续播放」时跳到下一个预告片。
+            // 注意：旧版在这里之外的 pause 监听里 100ms 后无条件 play()，会在视频自然结束时
+            // 把已结束的视频从头重播（连播跳转时旧页面还在重播、新页面已自动播放 -> 两个声音叠加），
+            // 也会把空格 / K / 点击画面的暂停立刻顶回去。该自动恢复逻辑已整段删除，
+            // 播放状态完全交给 video.js 和用户操作。
+            player.addEventListener('ended', () => {
+                console.log('视频播放完成');
+
+                // 兜底：结束时长按加速的临时倍速要还原（pause 事件通常已经先触发过一次）
+                stopSpeedBoost();
+
+                // 检查是否启用了连续播放：v7.1 起改为 3 秒倒计时浮层（可取消），到点再跳
+                if (autoPlayNextVideo) {
+                    requestAutoNext();
+                }
+            });
+
+            // 添加双击全屏功能
+            setupDoubleClickFullscreen(player);
+
+            // 添加键盘快捷键控制
+            setupKeyboardControls(player);
+
+            // 添加连续播放控制UI
+            addContinuousPlayControls();
+
+            // v7.1 新功能：长按 2x、倍速记忆、音量记忆、画中画、复制直链、帮助面板、自动滚动
+            initFeatures(player);
+
+            // 输出播放器功能增强完成
+            showScriptStatus('播放器增强完成');
+            return player;
+
+        } catch (error) {
+            console.error('播放器初始化出错:', error);
+            showScriptStatus('播放器初始化失败');
+            throw error;
+        }
+    }
+
+    // 全局变量，用于控制连续播放功能（v7.1：从 localStorage 读取上次的开关，首次访问默认仍为关）
+    let autoPlayNextVideo = dbGet('dbtrailer.autonext') === '1';
+
+    // 添加连续播放控制UI
+    function addContinuousPlayControls() {
+        // 检查是否已存在控制按钮
+        if (document.getElementById('db-continuous-play-toggle')) {
+            return;
+        }
+
+        // 创建控制按钮
+        const controlsDiv = document.createElement('div');
+        controlsDiv.className = 'db-player-controls';
+        controlsDiv.innerHTML = `
+            <label class="db-continuous-play-label">
+                <input type="checkbox" id="db-continuous-play-toggle" ${autoPlayNextVideo ? 'checked' : ''}>
+                <span>连续播放</span>
+            </label>
+            <div class="db-actions" id="db-actions"></div>
+            <div class="db-keyboard-tips">
+                <div class="db-keyboard-icon" title="快捷键帮助（?）">⌨️</div>
+                <div class="db-keyboard-tooltip">
+                    <h4>键盘快捷键（按 ? 看全部）</h4>
+                    <div class="db-tooltip-body">${shortcutListHtml()}</div>
+                </div>
+            </div>
+        `;
+
+        // 为控制区域添加样式
+        GM_addStyle(`
+            .db-player-controls {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 8px 12px;
+                background: #f5f5f5;
+                border-radius: 4px;
+                margin: 10px 0;
+                box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+
+            .db-continuous-play-label {
+                display: flex;
+                align-items: center;
+                cursor: pointer;
+                user-select: none;
+                font-size: 14px;
+                color: #333;
+            }
+
+            .db-continuous-play-label input {
+                margin-right: 6px;
+            }
+
+            .db-keyboard-tips {
+                position: relative;
+                display: flex;
+                align-items: center;
+            }
+
+            .db-keyboard-icon {
+                cursor: pointer;
+                font-size: 16px;
+                padding: 4px;
+                border-radius: 4px;
+                background: #eee;
+                transition: all 0.2s ease;
+            }
+
+            .db-keyboard-icon:hover {
+                background: #ddd;
+            }
+
+            .db-keyboard-tooltip {
+                display: none;
+                position: absolute;
+                bottom: 100%;
+                right: 0;
+                width: 280px;
+                background: white;
+                border-radius: 4px;
+                padding: 12px;
+                box-shadow: 0 3px 12px rgba(0,0,0,0.15);
+                font-size: 13px;
+                line-height: 1.5;
+                z-index: 1000;
+                margin-bottom: 8px;
+                border: 1px solid #eee;
+            }
+
+            .db-keyboard-tips:hover .db-keyboard-tooltip {
+                display: block;
+            }
+
+            .db-keyboard-tooltip h4 {
+                margin: 0 0 8px 0;
+                font-size: 14px;
+                color: #333;
+            }
+
+            .db-keyboard-tooltip ul {
+                margin: 0;
+                padding: 0 0 0 18px;
+            }
+
+            .db-keyboard-tooltip li {
+                margin-bottom: 4px;
+            }
+
+            .db-keyboard-tooltip kbd {
+                display: inline-block;
+                padding: 2px 4px;
+                background: #f0f0f0;
+                border: 1px solid #ddd;
+                border-radius: 3px;
+                font-family: monospace;
+                font-size: 11px;
+                box-shadow: 0 1px 1px rgba(0,0,0,0.1);
+            }
+        `);
+
+        // 在播放器下方插入控制区域
+        const playerContainer = document.querySelector('#player');
+        if (playerContainer) {
+            playerContainer.parentNode.insertBefore(controlsDiv, playerContainer.nextSibling);
+
+            // 添加事件监听，切换连续播放状态
+            const toggleCheckbox = document.getElementById('db-continuous-play-toggle');
+            if (toggleCheckbox) {
+                toggleCheckbox.addEventListener('change', function() {
+                    autoPlayNextVideo = this.checked;
+                    dbSet('dbtrailer.autonext', autoPlayNextVideo ? '1' : '0');
+                    showScriptStatus(autoPlayNextVideo ? '已开启连续播放' : '已关闭连续播放');
+                    console.log('连续播放状态:', autoPlayNextVideo);
+                    // 失焦：避免焦点留在 checkbox 上导致后续快捷键被 INPUT 守卫拦掉
+                    this.blur();
+                });
+            }
+
+            // 点击 ⌨️ 图标也能打开帮助面板
+            const keyboardIcon = controlsDiv.querySelector('.db-keyboard-icon');
+            if (keyboardIcon) {
+                keyboardIcon.addEventListener('click', () => toggleHelp());
+            }
+        }
+    }
+
+    // 全屏目标：优先 .video-js 播放器容器（video.js 自带全屏按钮全屏的也是它），没有就用 #player
+    function getFullscreenContainer(player) {
+        if (player && player.closest) {
+            const container = player.closest('.video-js') || player.closest('#player');
+            if (container) return container;
+        }
+        return document.querySelector('.video-js') || document.querySelector('#player');
+    }
+
+    // 进入 / 退出全屏
+    function toggleFullscreen(container) {
+        const fullscreenElement = document.fullscreenElement ||
+            document.webkitFullscreenElement ||
+            document.mozFullScreenElement ||
+            document.msFullscreenElement;
+
+        if (!fullscreenElement) {
+            // 进入全屏
+            const target = container || getFullscreenContainer(getVideoElement());
+            if (!target) return;
+            const requestFullscreen = target.requestFullscreen ||
+                target.webkitRequestFullscreen ||
+                target.mozRequestFullScreen ||
+                target.msRequestFullscreen;
+            if (!requestFullscreen) return;
+
+            const result = requestFullscreen.call(target);
+            if (result && typeof result.then === 'function') {
+                result.then(() => showScriptStatus('进入全屏模式'))
+                    .catch(err => console.warn('进入全屏失败:', err));
+            } else {
+                showScriptStatus('进入全屏模式');
+            }
+        } else {
+            // 退出全屏
+            const exitFullscreen = document.exitFullscreen ||
+                document.webkitExitFullscreen ||
+                document.mozCancelFullScreen ||
+                document.msExitFullscreen;
+            if (!exitFullscreen) return;
+
+            const result = exitFullscreen.call(document);
+            if (result && typeof result.then === 'function') {
+                result.then(() => showScriptStatus('退出全屏模式'))
+                    .catch(err => console.warn('退出全屏失败:', err));
+            } else {
+                showScriptStatus('退出全屏模式');
+            }
+        }
+    }
+
+    // 设置双击全屏功能
+    // 只用原生 dblclick 这一套逻辑：旧版同时在 video 的 click 里手数双击次数、又在容器上监听 dblclick，
+    // 一次双击会调用两次 toggleFullscreen（Chrome 里 fullscreenElement 是异步更新的，碰巧变成了两次
+    // requestFullscreen / 两次 exitFullscreen；一旦状态同步更新就会「进又出」）。
+    function setupDoubleClickFullscreen(player) {
+        if (!player) return;
+
+        const playerContainer = getFullscreenContainer(player);
+        if (!playerContainer) return;
+
+        playerContainer.addEventListener('dblclick', function(e) {
+            // 双击控制栏（播放按钮 / 音量 / 进度条等）不切全屏，避免误触
+            if (e.target && e.target.closest && e.target.closest('.vjs-control-bar')) {
+                return;
+            }
+
+            e.preventDefault();
+            e.stopPropagation();
+            toggleFullscreen(playerContainer);
+        });
+    }
+
+    // 设置键盘快捷键控制
+    // 已实测页面自身没有 document 级 keydown 快捷键：video.js 6.2.5 只有按钮聚焦时的原生空格/回车
+    // （Button.handleKeyPress 对 32/13 不做处理，靠 <button> 原生 click），这里对处理过的键统一
+    // preventDefault，既阻止页面滚动，也阻止聚焦的播放按钮被原生空格再点一次导致双触发。
+    function setupKeyboardControls(player) {
+        if (!player) return;
+
+        // 取当前 video 元素（页面若重建 video，旧引用会失效）
+        const getPlayer = () => (player.isConnected ? player : getVideoElement());
+
+        // 安全跳转：duration 还没加载好（NaN）时不能把 currentTime 设成 NaN
+        const seekBy = (delta) => {
+            const p = getPlayer();
+            if (!p) return null;
+            const duration = p.duration;
+            const limit = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+            const target = Math.min(Math.max(0, p.currentTime + delta), limit);
+            if (!Number.isFinite(target)) return null;
+            p.currentTime = target;
+            return target;
+        };
+
+        document.addEventListener('keydown', function(e) {
+            // 输入法组合中不处理
+            if (e.isComposing) return;
+
+            // 只有当焦点不在输入框中时才处理快捷键
+            const target = e.target;
+            if (target && (target.isContentEditable ||
+                target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+                return;
+            }
+
+            // 防止特殊按键组合
+            if (e.ctrlKey || e.altKey || e.metaKey) {
+                return;
+            }
+
+            const p = getPlayer();
+            if (!p) return;
+
+            switch (e.code) {
+                case 'Space': // 空格 - 播放/暂停
+                case 'KeyK': // K - 播放/暂停
+                    e.preventDefault();
+                    if (e.repeat) return; // 按住不放不要来回切换
+                    if (p.paused) {
+                        p.play().catch(err => console.warn('播放失败:', err));
+                        showScriptStatus('播放');
+                    } else {
+                        p.pause();
+                        showScriptStatus('暂停');
+                    }
+                    break;
+
+                case 'KeyF': // F - 全屏
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    toggleFullscreen(getFullscreenContainer(p));
+                    break;
+
+                case 'KeyM': // M - 静音
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    p.muted = !p.muted;
+                    showScriptStatus(p.muted ? '已静音' : '已取消静音');
+                    break;
+
+                case 'ArrowLeft': // 左箭头 - 快退5秒
+                    e.preventDefault();
+                    if (seekBy(-5) !== null) showScriptStatus('快退5秒');
+                    break;
+
+                case 'ArrowRight': // 右箭头 - 快进5秒
+                    e.preventDefault();
+                    if (seekBy(5) !== null) showScriptStatus('快进5秒');
+                    break;
+
+                case 'KeyJ': // J - 快退10秒
+                    e.preventDefault();
+                    if (seekBy(-10) !== null) showScriptStatus('快退10秒');
+                    break;
+
+                case 'KeyL': // L - 快进10秒
+                    e.preventDefault();
+                    if (seekBy(10) !== null) showScriptStatus('快进10秒');
+                    break;
+
+                case 'Equal': // + 键 - 增加音量（静音时先解除静音）
+                case 'NumpadAdd':
+                    e.preventDefault();
+                    if (p.muted) p.muted = false;
+                    p.volume = Math.min(1, Math.round((p.volume + 0.1) * 100) / 100);
+                    showHud(`🔊 ${Math.round(p.volume * 100)}%`);
+                    break;
+
+                case 'Minus': // - 键 - 减小音量（静音时先解除静音）
+                case 'NumpadSubtract':
+                    e.preventDefault();
+                    if (p.muted) p.muted = false;
+                    p.volume = Math.max(0, Math.round((p.volume - 0.1) * 100) / 100);
+                    showHud(`🔊 ${Math.round(p.volume * 100)}%`);
+                    break;
+
+                case 'KeyN': // N - 播放下一个预告片
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    playNextVideo();
+                    break;
+
+                case 'KeyP': // P - 播放上一个预告片
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    playPreviousVideo();
+                    break;
+
+                // ---- v7.1 新增快捷键 ----
+                case 'KeyI': // I - 画中画
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    togglePip();
+                    break;
+
+                case 'KeyC': // C - 复制当前预告片直链
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    copyDirectLink();
+                    break;
+
+                case 'BracketLeft': // [ - 倍速减一档
+                    e.preventDefault();
+                    stepRate(-1);
+                    break;
+
+                case 'BracketRight': // ] - 倍速加一档
+                    e.preventDefault();
+                    stepRate(1);
+                    break;
+
+                case 'Digit0': // 0 - 倍速重置 1.0x
+                    e.preventDefault();
+                    if (e.repeat) return;
+                    resetRate();
+                    break;
+
+                case 'Slash': // ?（Shift + /）- 打开 / 关闭帮助面板
+                    if (e.shiftKey || e.key === '?') {
+                        e.preventDefault();
+                        if (e.repeat) return;
+                        toggleHelp();
+                    }
+                    break;
+
+                case 'ShiftLeft': // Shift 按住 - 2 倍速加速，松开在 keyup 里恢复
+                case 'ShiftRight':
+                    if (e.repeat) return;
+                    startSpeedBoost();
+                    break;
+
+                case 'Escape': // Esc - 关闭帮助面板 / 取消连播倒计时
+                    if (closeTopLayer()) e.preventDefault();
+                    break;
+            }
+        });
+
+        // 松开 Shift：恢复用户倍速（长按加速）
+        document.addEventListener('keyup', function(e) {
+            if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+                stopSpeedBoost();
+            }
+        });
+    }
+
+    // 取当前项相邻的预告片 li（dir: 1 下一个 / -1 上一个）；跨列时取相邻列的开头/末尾
+    function getAdjacentLi(dir) {
+        const currentVideo = document.querySelector('.video-list-col li.sellect');
+        if (!currentVideo) return null;
+
+        if (dir > 0) {
+            let nextVideo = currentVideo.nextElementSibling;
+            if (!nextVideo) {
+                const currentCol = currentVideo.closest('.video-list-col');
+                const nextCol = currentCol && currentCol.nextElementSibling;
+                if (nextCol && nextCol.matches('.video-list-col')) {
+                    nextVideo = nextCol.querySelector('li');
+                }
+            }
+            return nextVideo || null;
+        }
+
+        let prevVideo = currentVideo.previousElementSibling;
+        if (!prevVideo) {
+            const currentCol = currentVideo.closest('.video-list-col');
+            const prevCol = currentCol && currentCol.previousElementSibling;
+            if (prevCol && prevCol.matches('.video-list-col')) {
+                const videos = prevCol.querySelectorAll('li');
+                prevVideo = videos[videos.length - 1];
+            }
+        }
+        return prevVideo || null;
+    }
+
+    // li → { href, title, li }；没有链接时返回 null
+    function getNavTarget(li) {
+        if (!li) return null;
+        const videoLink = li.querySelector('a.pr-video');
+        if (!videoLink) return null;
+        const href = videoLink.getAttribute('href');
+        if (!href) return null;
+        const strong = li.querySelector('strong');
+        return { href, title: strong ? (strong.textContent || '').trim() : '', li };
+    }
+
+    // 播放下一个预告片
+    function playNextVideo() {
+        cancelCountdown();
+        // 查找当前视频
+        const currentVideo = document.querySelector('.video-list-col li.sellect');
+        if (!currentVideo) {
+            console.log('未找到当前播放项');
+            return;
+        }
+
+        const target = getNavTarget(getAdjacentLi(1));
+        if (target) {
+            console.log('播放下一个预告片:', target.href);
+            showScriptStatus('正在播放下一个预告片');
+            window.location.href = target.href;
+        } else {
+            console.log('已经是最后一个预告片');
+            showHud('已是最后一个预告片');
+        }
+    }
+
+    // 播放上一个预告片
+    function playPreviousVideo() {
+        cancelCountdown();
+        // 查找当前视频
+        const currentVideo = document.querySelector('.video-list-col li.sellect');
+        if (!currentVideo) {
+            console.log('未找到当前播放项');
+            return;
+        }
+
+        const target = getNavTarget(getAdjacentLi(-1));
+        if (target) {
+            console.log('播放上一个预告片:', target.href);
+            showScriptStatus('正在播放上一个预告片');
+            window.location.href = target.href;
+        } else {
+            console.log('已经是第一个预告片');
+            showHud('已是第一个预告片');
+        }
+    }
+
+    // 添加初始化样式
+    function addLabelStyles() {
+        const styleElement = document.createElement('style');
+        styleElement.id = 'douban-video-label-styles';
+        styleElement.innerHTML = `
+            /* 模拟豆瓣原始标签样式 */
+            .video-list-col li a.pr-video strong {
+                display: block !important;
+                visibility: visible !important;
+                opacity: 1 !important;
+                position: absolute !important;
+                bottom: 0 !important;
+                left: 0 !important;
+                right: 0 !important;
+                background-color: rgba(0, 0, 0, 0.7) !important;
+                color: white !important;
+                padding: 6px 8px !important;
+                font-size: 12px !important;
+                line-height: 1.4 !important;
+                text-align: center !important;
+                font-weight: normal !important;
+                white-space: nowrap !important;
+                overflow: hidden !important;
+                text-overflow: ellipsis !important;
+                border: none !important;
+                margin: 0 !important;
+                z-index: 999 !important;
+            }
+
+            /* 确保包含标题的链接有正确的定位 */
+            .video-list-col li a.pr-video {
+                position: relative !important;
+                display: block !important;
+                overflow: visible !important;
+            }
+
+            /* 调整视频列表项样式 */
+            .video-list-col li {
+                position: relative !important;
+                margin-bottom: 10px !important;
+            }
+
+            /* 覆盖强制标签样式 */
+            .db-video-title {
+                position: absolute !important;
+                bottom: 0 !important;
+                left: 0 !important;
+                right: 0 !important;
+                background-color: rgba(0, 0, 0, 0.7) !important;
+                color: white !important;
+                padding: 6px 8px !important;
+                font-size: 12px !important;
+                line-height: 1.4 !important;
+                text-align: center !important;
+                white-space: nowrap !important;
+                overflow: hidden !important;
+                text-overflow: ellipsis !important;
+                border: none !important;
+                margin: 0 !important;
+                z-index: 999 !important;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+            }
+
+            /* 调试指示器样式 */
+            #db-script-status {
+                position: fixed !important;
+                bottom: 10px !important;
+                right: 10px !important;
+                background: rgba(0, 0, 0, 0.7) !important;
+                color: white !important;
+                padding: 5px 10px !important;
+                border-radius: 4px !important;
+                font-size: 12px !important;
+                z-index: 9999999 !important;
+                pointer-events: none !important;
+                transition: opacity 0.5s !important;
+                opacity: 0.7 !important;
+            }
+        `;
+        document.head.appendChild(styleElement);
+        console.log('已添加样式表');
+    }
+
+    // 状态提示：同一个 div 复用，重复调用时重置隐藏计时器（旧版每次新建 div、旧定时器还会把新提示提前隐藏）
+    let statusHideTimer = null;
+    let statusRemoveTimer = null;
+
+    function showScriptStatus(message) {
+        let statusDiv = document.getElementById('db-script-status');
+        if (!statusDiv) {
+            statusDiv = document.createElement('div');
+            statusDiv.id = 'db-script-status';
+            document.body.appendChild(statusDiv);
+        }
+
+        statusDiv.textContent = `豆瓣预告片增强: ${message}`;
+        // CSS 里 #db-script-status 的 opacity 是 !important，这里要用 important 才能覆盖（渐隐才会生效）
+        statusDiv.style.setProperty('opacity', '0.7', 'important');
+        console.log(`脚本状态: ${message}`);
+
+        // 自动隐藏（先清掉上一次的计时器）
+        clearTimeout(statusHideTimer);
+        clearTimeout(statusRemoveTimer);
+        statusHideTimer = setTimeout(() => {
+            statusDiv.style.setProperty('opacity', '0', 'important');
+            statusRemoveTimer = setTimeout(() => {
+                statusDiv.remove();
+            }, 500);
+        }, 3000);
+    }
+
+    // 标题样式（与 CSS 一致；只在第一次处理某个 strong 时写入一次，之后不再重复写）
+    const TITLE_STYLE = {
+        position: 'absolute',
+        bottom: '0',
+        left: '0',
+        right: '0',
+        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+        color: 'white',
+        padding: '6px 8px',
+        fontSize: '12px',
+        lineHeight: '1.4',
+        textAlign: 'center',
+        fontWeight: 'normal',
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        border: 'none',
+        margin: '0',
+        zIndex: '999'
+    };
+
+    // 已经写过样式的 strong 记在这里，避免反复写 style（旧版每秒重写 style，自己触发
+    // MutationObserver(attributes) 又 setTimeout 200ms 调自己，形成死循环 + DOM 刷屏）
+    const styledTitleElements = new WeakSet();
+
+    // 直接模拟豆瓣原始样式为视频添加标题
+    // 只在真的缺标题 / 缺样式时改 DOM，返回值是本次改动的元素个数（0 表示无事可做）
+    function fixVideoTitles() {
+        // 查找豆瓣原始预告片列表
+        const videoItems = document.querySelectorAll('.video-list-col li a.pr-video');
+        if (videoItems.length === 0) return 0;
+
+        let changed = 0;
+        videoItems.forEach((link, index) => {
+            // 确保链接有相对定位
+            if (link.style.position !== 'relative') {
+                link.style.position = 'relative';
+                changed++;
+            }
+
+            // 标题在 strong 标签里；没有就补一个
+            let titleElem = link.querySelector('strong');
+            if (!titleElem) {
+                titleElem = document.createElement('strong');
+                link.appendChild(titleElem);
+                changed++;
+            }
+
+            const existTitle = (titleElem.textContent || '').trim();
+            const title = existTitle || link.getAttribute('title') || `预告片 ${index + 1}`;
+            if (titleElem.textContent !== title) {
+                titleElem.textContent = title;
+                changed++;
+            }
+
+            // 样式只在第一次处理时写一次
+            if (!styledTitleElements.has(titleElem)) {
+                titleElem.style.display = 'block';
+                titleElem.style.visibility = 'visible';
+                titleElem.style.opacity = '1';
+                Object.assign(titleElem.style, TITLE_STYLE);
+                styledTitleElements.add(titleElem);
+                changed++;
+            }
+        });
+
+        return changed;
+    }
+
+    // 设置标题修复的定期检查
+    function setupTitleFixer() {
+        // 立即执行一次
+        fixVideoTitles();
+
+        // 列表是服务端渲染的静态 DOM（翻页箭头只是移动 #video-list-wp），
+        // 不再需要 setInterval(1s) 轮询；只监听列表内节点增删（childList），
+        // 不监听 attributes，fixVideoTitles 也不再重写 style，所以不会自激。
+        const list = document.getElementById('video-list');
+        if (!list) return () => {};
+
+        let timer = null;
+        const schedule = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                const changed = fixVideoTitles();
+                if (changed) console.log(`标题修复: 更新 ${changed} 项`);
+            }, 200);
+        };
+
+        const observer = new MutationObserver((mutations) => {
+            const hasRelevantChanges = mutations.some(m => m.type === 'childList' &&
+                (m.addedNodes.length || m.removedNodes.length));
+            if (hasRelevantChanges) schedule();
+        });
+
+        // 开始观察列表节点变化
+        observer.observe(list, {
+            childList: true,
+            subtree: true
+        });
+
+        // 返回清理函数
+        return () => {
+            clearTimeout(timer);
+            observer.disconnect();
+        };
+    }
+
+    // =========================================================================
+    // v7.1 新功能（F1–F8）
+    //   F1 长按 2x 加速 | F2 倍速控制+记忆 | F3 音量/静音记忆 | F4 连播记忆+倒计时
+    //   F5 自动滚动到当前项 | F6 画中画 | F7 帮助面板 | F8 复制直链
+    // =========================================================================
+
+    // ---- localStorage 小工具（整页跳转之间靠它记忆；隐私模式不抛错）----
+    function dbGet(key) {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+
+    function dbSet(key, value) {
+        try { localStorage.setItem(key, String(value)); } catch (e) { /* 忽略 */ }
+    }
+
+    // 快捷键的唯一数据源：帮助面板与 ⌨️ 悬浮提示都由它渲染
+    const SHORTCUTS = [
+        { group: '播放', items: [
+            ['空格 / K', '播放 / 暂停'],
+            ['F / 双击画面', '全屏'],
+            ['Shift 长按 / 长按画面', '2x 加速（松开还原）'],
+            ['M', '静音 / 取消静音']
+        ] },
+        { group: '跳转', items: [
+            ['← / →', '快退 / 快进 5 秒'],
+            ['J / L', '快退 / 快进 10 秒']
+        ] },
+        { group: '音量 / 倍速', items: [
+            ['+ / -', '音量 + / - 10%'],
+            ['[ / ]', '倍速 - / + 一档'],
+            ['0', '倍速重置 1.0x']
+        ] },
+        { group: '列表 / 其他', items: [
+            ['N / P', '下一个 / 上一个预告片'],
+            ['I', '画中画'],
+            ['C', '复制视频直链'],
+            ['?', '打开 / 关闭本帮助'],
+            ['Esc', '关闭浮层 / 取消连播倒计时']
+        ] }
+    ];
+
+    function shortcutListHtml() {
+        return SHORTCUTS.map(group => {
+            const rows = group.items.map(([keys, desc]) => {
+                const kbds = keys.split(' / ').map(k => `<kbd>${k}</kbd>`).join(' / ');
+                return `<li><span class="db-sc-keys">${kbds}</span><span class="db-sc-desc">${desc}</span></li>`;
+            }).join('');
+            return `<div class="db-shortcut-group"><h4>${group.group}</h4><ul>${rows}</ul></div>`;
+        }).join('');
+    }
+
+    // ---- 顶部居中 HUD（比右下角 showScriptStatus 更醒目；全屏时挂到全屏元素里）----
+    let hudTimer = null;
+
+    function overlayRoot() {
+        return document.fullscreenElement || document.body;
+    }
+
+    function showHud(text, opts) {
+        opts = opts || {};
+        const sticky = !!opts.sticky;
+        const ms = opts.ms || 1500;
+        let hud = document.getElementById('db-hud');
+        if (!hud) {
+            hud = document.createElement('div');
+            hud.id = 'db-hud';
+        }
+        const root = overlayRoot();
+        if (hud.parentNode !== root) root.appendChild(hud);
+        hud.textContent = text;
+        hud.style.opacity = '1';
+        clearTimeout(hudTimer);
+        if (!sticky) {
+            hudTimer = setTimeout(() => {
+                const el = document.getElementById('db-hud');
+                if (el) el.style.opacity = '0';
+            }, ms);
+        }
+    }
+
+    function hideHud() {
+        clearTimeout(hudTimer);
+        const hud = document.getElementById('db-hud');
+        if (hud) hud.style.opacity = '0';
+    }
+
+    // ---- F2 倍速控制 + 记忆 ----
+    const RATE_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+    const RATE_CYCLE = [1, 1.25, 1.5, 2, 0.75];
+    let userRate = 1;        // 用户设定倍速（被 localStorage 记住的那个）
+    let boostActive = false; // 长按 2x 临时加速中
+    let rateButton = null;
+    let pipButton = null;
+    let featuresInited = false;
+    let featureStylesInstalled = false;
+
+    function formatRate(r) {
+        return (Math.round(r * 100) / 100) + 'x';
+    }
+
+    function nearestRate(v) {
+        let best = 1;
+        let bestDiff = Infinity;
+        RATE_STEPS.forEach(step => {
+            const d = Math.abs(step - v);
+            if (d < bestDiff) { bestDiff = d; best = step; }
+        });
+        return best;
+    }
+
+    function loadSavedRate() {
+        const raw = dbGet('dbtrailer.rate');
+        if (raw === null) return 1;
+        const v = Number(raw);
+        if (!Number.isFinite(v) || v < 0.5 || v > 3) return 1;
+        return nearestRate(v);
+    }
+
+    function updateRateButton() {
+        if (!rateButton) return;
+        rateButton.textContent = formatRate(userRate);
+        rateButton.title = `当前倍速 ${formatRate(userRate)}（点击切换；[ / ] 调整，0 重置）`;
+    }
+
+    // 应用并记住用户倍速；announce === false 时不弹 HUD
+    function applyRate(rate, announce) {
+        userRate = rate;
+        const p = getVideoElement();
+        if (p) {
+            try {
+                p.defaultPlaybackRate = rate;
+                p.playbackRate = rate;
+            } catch (e) { /* 元数据未就绪时个别浏览器会抛，loadedmetadata 后会再应用一次 */ }
+        }
+        if (announce !== false) showHud(`倍速 ${formatRate(rate)}`);
+        dbSet('dbtrailer.rate', String(rate));
+        updateRateButton();
+    }
+
+    function stepRate(dir) {
+        const idx = Math.max(0, RATE_STEPS.indexOf(nearestRate(userRate)));
+        const nextIdx = Math.max(0, Math.min(RATE_STEPS.length - 1, idx + dir));
+        const next = RATE_STEPS[nextIdx];
+        if (next === userRate) {
+            showHud(`倍速 ${formatRate(userRate)}（${dir > 0 ? '已是最快' : '已是最慢'}）`);
+            return;
+        }
+        applyRate(next);
+    }
+
+    function resetRate() {
+        applyRate(1);
+    }
+
+    function cycleRate() {
+        const idx = RATE_CYCLE.indexOf(userRate);
+        let next;
+        if (idx >= 0) next = RATE_CYCLE[(idx + 1) % RATE_CYCLE.length];
+        else next = RATE_CYCLE.find(v => v > userRate) || RATE_CYCLE[0];
+        applyRate(next);
+    }
+
+    // ---- F1 长按 2x 加速（键盘 Shift / 鼠标-触屏长按画面）----
+    function startSpeedBoost() {
+        if (boostActive) return;
+        const p = getVideoElement();
+        if (!p || p.paused) return;
+        boostActive = true;
+        try { p.playbackRate = Math.max(2, userRate); } catch (e) {}
+        showHud(`⏩ ${formatRate(p.playbackRate)}`, { sticky: true });
+    }
+
+    function stopSpeedBoost() {
+        if (!boostActive) return;
+        boostActive = false;
+        const p = getVideoElement();
+        if (p) {
+            try { p.playbackRate = userRate; } catch (e) {}
+        }
+        hideHud();
+    }
+
+    function initSpeedBoostPointer(player) {
+        // 长按画面 ≥350ms 也进入 2x；松手时吞掉紧跟的那次 click（否则 video.js 会把长按当单击暂停/双击全屏）
+        const container = player.closest('#player') || document.getElementById('player');
+        if (!container) return;
+
+        let pressTimer = null;
+        let suppressClick = false;
+        let suppressTimer = null;
+
+        const canBoost = (e) => {
+            if (e.button !== undefined && e.button !== 0) return false;
+            const p = getVideoElement();
+            if (!p || p.paused) return false;
+            const t = e.target;
+            if (t && t.closest && (t.closest('.vjs-control-bar') || t.closest('.vjs-big-btn'))) return false;
+            return true;
+        };
+
+        container.addEventListener('pointerdown', (e) => {
+            if (!canBoost(e)) return;
+            clearTimeout(pressTimer);
+            pressTimer = setTimeout(() => {
+                pressTimer = null;
+                // 实测：豆瓣播放器在 mousedown 时就会把正在播放的视频暂停（不是 video.js 的 click）。
+                // 长按成立时把它恢复并立刻进入 2x；松手由 endPress 恢复倍速、吞掉紧随的 click。
+                const pNow = getVideoElement();
+                if (!pNow) return;
+                if (pNow.paused) {
+                    const pr = pNow.play();
+                    if (pr && pr.catch) pr.catch(() => {
+                        // 恢复失败（极少数自动播放策略场景）：撤销加速状态
+                        boostActive = false;
+                        hideHud();
+                    });
+                }
+                boostActive = true;
+                try { pNow.playbackRate = Math.max(2, userRate); } catch (err) {}
+                showHud(`⏩ ${formatRate(pNow.playbackRate)}`, { sticky: true });
+                suppressClick = true;
+            }, 350);
+        });
+
+        const endPress = () => {
+            if (pressTimer) {
+                clearTimeout(pressTimer);
+                pressTimer = null;
+            }
+            if (boostActive) {
+                stopSpeedBoost();
+                suppressClick = true;
+                clearTimeout(suppressTimer);
+                suppressTimer = setTimeout(() => { suppressClick = false; }, 400);
+            }
+        };
+        container.addEventListener('pointerup', endPress);
+        container.addEventListener('pointercancel', endPress);
+        container.addEventListener('pointerleave', endPress);
+
+        // 捕获阶段吞掉长按之后的那一次 click（video.js 的 handleTechClick_ 只在冒泡/目标阶段）
+        document.addEventListener('click', (e) => {
+            if (!suppressClick) return;
+            suppressClick = false;
+            clearTimeout(suppressTimer);
+            e.stopPropagation();
+            e.preventDefault();
+        }, true);
+    }
+
+    function initSpeedControl(player) {
+        userRate = loadSavedRate();
+        applyRate(userRate, false);
+        // loadedmetadata 之后再应用一次（video.js 初始化时可能把 playbackRate 重置回 1）
+        player.addEventListener('loadedmetadata', () => {
+            if (!boostActive) applyRate(userRate, false);
+        });
+        player.addEventListener('ratechange', () => {
+            if (!boostActive) updateRateButton();
+        });
+        // 暂停 / 结束 / 失焦 / 切后台 时兜底恢复
+        player.addEventListener('pause', stopSpeedBoost);
+        window.addEventListener('blur', stopSpeedBoost);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) stopSpeedBoost();
+        });
+        initSpeedBoostPointer(player);
+    }
+
+    // ---- F3 音量 / 静音记忆 ----
+    let audioSaveGuardUntil = 0; // 自动播放策略回退静音时，短时间内不回写用户偏好
+    let autoplayFallbackActive = false; // 已因自动播放策略回退为静音播放，等用户首次交互后再恢复「有声」偏好
+
+    function applySavedAudio(p) {
+        if (!p) return;
+        const rawVol = dbGet('dbtrailer.volume');
+        if (rawVol !== null) {
+            const v = Number(rawVol);
+            if (Number.isFinite(v)) {
+                const vol = Math.min(1, Math.max(0, Math.round(v * 100) / 100));
+                if (Math.abs(p.volume - vol) > 0.001) p.volume = vol;
+            }
+        }
+        // Chrome 策略：被浏览器拦下的自动播放回退成静音播放后，如果 JS 立刻取消静音，
+        // 浏览器会把视频暂停。所以回退期间不在这里改 muted，等用户首次交互后（onFirstGesture）再恢复。
+        const rawMuted = dbGet('dbtrailer.muted');
+        if (!autoplayFallbackActive && (rawMuted === '1' || rawMuted === '0')) {
+            const muted = rawMuted === '1';
+            if (p.muted !== muted) p.muted = muted;
+        }
+    }
+
+    function saveAudioPrefs(p) {
+        if (!p || Date.now() < audioSaveGuardUntil) return;
+        const vol = String(Math.round(p.volume * 100) / 100);
+        if (dbGet('dbtrailer.volume') !== vol) dbSet('dbtrailer.volume', vol);
+        const muted = p.muted ? '1' : '0';
+        if (dbGet('dbtrailer.muted') !== muted) dbSet('dbtrailer.muted', muted);
+    }
+
+    // 用户第一次和页面交互：此时浏览器允许有声播放，恢复用户保存的静音偏好
+    function onFirstGesture(e) {
+        if (!autoplayFallbackActive) return;
+        autoplayFallbackActive = false;
+        document.removeEventListener('pointerdown', onFirstGesture, true);
+        document.removeEventListener('keydown', onFirstGesture, true);
+        // 音量类快捷键（M / + / -）自己会处理 muted，别抢在它前面改
+        if (e && e.type === 'keydown' &&
+            (e.code === 'KeyM' || e.code === 'Equal' || e.code === 'NumpadAdd' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+            return;
+        }
+        const p = getVideoElement();
+        const rawMuted = dbGet('dbtrailer.muted');
+        if (p && (rawMuted === '1' || rawMuted === '0')) {
+            const muted = rawMuted === '1';
+            if (p.muted !== muted) p.muted = muted;
+        }
+    }
+
+    // 页面 video 自带 autoplay；用户偏好是「有声」但浏览器拦截时，回退静音播放并提示
+    function ensureAutoplayFallback(p) {
+        if (!p || !p.autoplay || !p.paused) return;
+        let attempt;
+        try { attempt = p.play(); } catch (e) { return; }
+        if (!attempt || typeof attempt.catch !== 'function') return;
+        attempt.catch(err => {
+            if (err && err.name === 'NotAllowedError' && !p.muted) {
+                autoplayFallbackActive = true;
+                audioSaveGuardUntil = Date.now() + 800;
+                p.muted = true;
+                const retry = p.play();
+                if (retry && retry.catch) retry.catch(() => {});
+                showHud('浏览器限制有声自动播放，已静音开始（点一下页面恢复有声）');
+            }
+        });
+    }
+
+    function initAudioMemory(player) {
+        applySavedAudio(player);
+        player.addEventListener('loadedmetadata', () => applySavedAudio(player));
+        player.addEventListener('volumechange', () => saveAudioPrefs(player));
+        ensureAutoplayFallback(player);
+        document.addEventListener('pointerdown', onFirstGesture, true);
+        document.addEventListener('keydown', onFirstGesture, true);
+    }
+
+    // ---- F4 连播倒计时 + 到头 HUD ----
+    let countdown = null; // { target, remaining, timer, el, textEl }
+
+    function setCountdownText() {
+        if (!countdown) return;
+        const title = countdown.target.title || '下一个预告片';
+        countdown.textEl.textContent = `${countdown.remaining} 秒后播放：${title}`;
+    }
+
+    function startCountdown(target) {
+        cancelCountdown();
+        if (isHelpOpen()) closeHelp();
+
+        const el = document.createElement('div');
+        el.id = 'db-countdown';
+        el.className = 'db-overlay';
+        el.innerHTML = `
+            <div class="db-overlay-card db-countdown-card">
+                <div class="db-countdown-title">连续播放</div>
+                <div class="db-countdown-text"></div>
+                <button type="button" class="db-countdown-cancel">取消（Esc）</button>
+            </div>`;
+        const textEl = el.querySelector('.db-countdown-text');
+        el.querySelector('.db-countdown-cancel').addEventListener('click', () => {
+            cancelCountdown();
+            showHud('已取消连续播放');
+        });
+
+        countdown = { target, remaining: 3, timer: null, el, textEl };
+        setCountdownText();
+        overlayRoot().appendChild(el);
+        countdown.timer = setInterval(() => {
+            if (!countdown) return;
+            if (document.hidden) return; // 切到别的标签页时暂停计时
+            countdown.remaining -= 1;
+            if (countdown.remaining <= 0) {
+                const href = countdown.target.href;
+                cancelCountdown();
+                window.location.href = href;
+                return;
+            }
+            setCountdownText();
+        }, 1000);
+    }
+
+    function cancelCountdown() {
+        if (!countdown) return;
+        clearInterval(countdown.timer);
+        if (countdown.el && countdown.el.parentNode) countdown.el.remove();
+        countdown = null;
+    }
+
+    // ended 且开了连播时调用：有下一个 → 3 秒倒计时浮层；没有 → HUD 提示
+    function requestAutoNext() {
+        const target = getNavTarget(getAdjacentLi(1));
+        if (!target) {
+            console.log('已经是最后一个预告片');
+            showHud('已是最后一个预告片');
+            return;
+        }
+        startCountdown(target);
+    }
+
+    // ---- F5 自动滚动到当前项 ----
+    function scrollCurrentIntoView(smooth) {
+        const wrap = document.getElementById('video-list-wp');
+        const cur = document.querySelector('.video-list-col li.sellect');
+        if (!wrap || !cur) return;
+        const wr = wrap.getBoundingClientRect();
+        const cr = cur.getBoundingClientRect();
+        if (!wr.width) return;
+        const delta = (cr.left + cr.width / 2) - (wr.left + wr.width / 2);
+        if (Math.abs(delta) < 2) return;
+        const left = wrap.scrollLeft + delta;
+        try {
+            wrap.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' });
+        } catch (e) {
+            wrap.scrollLeft = left;
+        }
+    }
+
+    function initAutoScroll() {
+        // 首次直接定位（不闪动），图片加载/布局稳定后再平滑校正
+        requestAnimationFrame(() => scrollCurrentIntoView(false));
+        setTimeout(() => scrollCurrentIntoView(true), 300);
+        setTimeout(() => scrollCurrentIntoView(true), 1000);
+        window.addEventListener('load', () => scrollCurrentIntoView(false));
+        document.querySelectorAll('#video-list img').forEach(img => {
+            if (!img.complete) {
+                img.addEventListener('load', () => scrollCurrentIntoView(false), { once: true });
+            }
+        });
+    }
+
+    // ---- F6 画中画 ----
+    function pipAvailable(p) {
+        return !!(document.pictureInPictureEnabled && p &&
+            !p.disablePictureInPicture && typeof p.requestPictureInPicture === 'function');
+    }
+
+    async function togglePip() {
+        const p = getVideoElement();
+        if (!pipAvailable(p)) {
+            showHud('当前浏览器不支持画中画');
+            return;
+        }
+        try {
+            if (document.pictureInPictureElement === p) {
+                await document.exitPictureInPicture();
+            } else {
+                // Chrome：全屏中不能进 PiP，先退出全屏
+                if (document.fullscreenElement) {
+                    try { await document.exitFullscreen(); } catch (e) {}
+                }
+                await p.requestPictureInPicture();
+            }
+        } catch (err) {
+            console.warn('画中画切换失败:', err);
+            showHud('画中画不可用');
+        }
+    }
+
+    function updatePipButton() {
+        if (!pipButton) return;
+        const p = getVideoElement();
+        pipButton.textContent = (p && document.pictureInPictureElement === p) ? '退出画中画' : '画中画';
+    }
+
+    function initPip(player) {
+        if (!player) return;
+        player.addEventListener('enterpictureinpicture', updatePipButton);
+        player.addEventListener('leavepictureinpicture', updatePipButton);
+    }
+
+    // ---- F7 帮助面板 ? ----
+    function isHelpOpen() {
+        return !!document.getElementById('db-help-overlay');
+    }
+
+    function closeHelp() {
+        const el = document.getElementById('db-help-overlay');
+        if (el) el.remove();
+    }
+
+    function toggleHelp() {
+        if (isHelpOpen()) {
+            closeHelp();
+            return;
+        }
+        const overlay = document.createElement('div');
+        overlay.id = 'db-help-overlay';
+        overlay.className = 'db-overlay';
+        overlay.innerHTML = `
+            <div class="db-overlay-card db-help-card" role="dialog" aria-label="快捷键帮助">
+                <button type="button" class="db-overlay-close" aria-label="关闭">×</button>
+                <h3 class="db-help-title">键盘快捷键</h3>
+                <div class="db-shortcut-grid">${shortcutListHtml()}</div>
+            </div>`;
+        overlay.addEventListener('click', (e) => {
+            const t = e.target;
+            if (t === overlay || (t && t.closest && t.closest('.db-overlay-close'))) closeHelp();
+        });
+        overlayRoot().appendChild(overlay);
+    }
+
+    // Esc 用：先关最上层的浮层（帮助面板 > 连播倒计时）
+    function closeTopLayer() {
+        if (isHelpOpen()) {
+            closeHelp();
+            return true;
+        }
+        if (countdown) {
+            cancelCountdown();
+            showHud('已取消连续播放');
+            return true;
+        }
+        return false;
+    }
+
+    // ---- F8 复制当前预告片直链 ----
+    function getDirectSrc(p) {
+        if (!p) return '';
+        if (p.currentSrc) return p.currentSrc;
+        const source = p.querySelector('source');
+        return (source && source.src) || p.src || '';
+    }
+
+    function copyText(text) {
+        const fallbackCopy = (t) => {
+            try {
+                if (typeof GM_setClipboard === 'function') {
+                    GM_setClipboard(t, 'text');
+                    return true;
+                }
+            } catch (e) { /* 继续尝试 execCommand */ }
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = t;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                ta.remove();
+                return ok;
+            } catch (e) {
+                return false;
+            }
+        };
+
+        return new Promise((resolve) => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text)
+                    .then(() => resolve(true))
+                    .catch(() => resolve(fallbackCopy(text)));
+            } else {
+                resolve(fallbackCopy(text));
+            }
+        });
+    }
+
+    function copyDirectLink() {
+        const p = getVideoElement();
+        const src = getDirectSrc(p);
+        if (!src) {
+            showHud('未获取到视频直链');
+            return;
+        }
+        copyText(src).then(ok => {
+            showHud(ok ? '已复制视频直链' : '复制失败，请手动复制');
+        });
+    }
+
+    // ---- 控制栏按钮（.db-actions）----
+    function initActions(player) {
+        const bar = document.getElementById('db-actions');
+        if (!bar || bar.childElementCount) return;
+
+        // 倍速按钮：点击按档位循环
+        rateButton = document.createElement('button');
+        rateButton.type = 'button';
+        rateButton.id = 'db-rate-btn';
+        rateButton.className = 'db-action-btn';
+        rateButton.addEventListener('click', (e) => {
+            e.currentTarget.blur();
+            cycleRate();
+        });
+        bar.appendChild(rateButton);
+        updateRateButton();
+
+        // 画中画按钮：浏览器不支持时不渲染
+        if (pipAvailable(player)) {
+            pipButton = document.createElement('button');
+            pipButton.type = 'button';
+            pipButton.id = 'db-pip-btn';
+            pipButton.className = 'db-action-btn';
+            pipButton.title = '画中画（I）';
+            pipButton.textContent = '画中画';
+            pipButton.addEventListener('click', (e) => {
+                e.currentTarget.blur();
+                togglePip();
+            });
+            bar.appendChild(pipButton);
+        }
+
+        // 复制直链按钮
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.id = 'db-copy-btn';
+        copyBtn.className = 'db-action-btn';
+        copyBtn.title = '复制视频直链（C）';
+        copyBtn.textContent = '复制直链';
+        copyBtn.addEventListener('click', (e) => {
+            e.currentTarget.blur();
+            copyDirectLink();
+        });
+        bar.appendChild(copyBtn);
+
+        // 帮助按钮
+        const helpBtn = document.createElement('button');
+        helpBtn.type = 'button';
+        helpBtn.id = 'db-help-btn';
+        helpBtn.className = 'db-action-btn';
+        helpBtn.title = '快捷键帮助（?）';
+        helpBtn.textContent = '? 帮助';
+        helpBtn.addEventListener('click', (e) => {
+            e.currentTarget.blur();
+            toggleHelp();
+        });
+        bar.appendChild(helpBtn);
+    }
+
+    // ---- 全屏切换时把浮层（HUD / 帮助 / 倒计时）搬到新的全屏根，否则全屏下不显示 ----
+    function initOverlayFullscreenSync() {
+        document.addEventListener('fullscreenchange', () => {
+            const root = overlayRoot();
+            ['db-hud', 'db-help-overlay', 'db-countdown'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && el.parentNode !== root) root.appendChild(el);
+            });
+        });
+    }
+
+    // ---- v7.1 功能样式（HUD / 浮层 / 按钮 / 帮助面板）----
+    function installFeatureStyles() {
+        if (featureStylesInstalled) return;
+        featureStylesInstalled = true;
+        GM_addStyle(`
+            /* 顶部居中 HUD */
+            #db-hud {
+                position: fixed !important;
+                left: 50% !important;
+                top: 14% !important;
+                transform: translateX(-50%) !important;
+                background: rgba(0, 0, 0, 0.78) !important;
+                color: #fff !important;
+                padding: 8px 18px !important;
+                border-radius: 6px !important;
+                font-size: 18px !important;
+                line-height: 1.4 !important;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+                z-index: 2147483646 !important;
+                pointer-events: none !important;
+                opacity: 0;
+                transition: opacity 0.2s ease !important;
+                white-space: nowrap !important;
+            }
+
+            /* 模态浮层（帮助 / 连播倒计时） */
+            .db-overlay {
+                position: fixed !important;
+                top: 0 !important;
+                left: 0 !important;
+                right: 0 !important;
+                bottom: 0 !important;
+                background: rgba(0, 0, 0, 0.55) !important;
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                z-index: 2147483647 !important;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+            }
+
+            .db-overlay-card {
+                position: relative !important;
+                background: #fff !important;
+                color: #222 !important;
+                border-radius: 8px !important;
+                padding: 20px 24px !important;
+                box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35) !important;
+                max-width: 92vw !important;
+                max-height: 86vh !important;
+                overflow: auto !important;
+                box-sizing: border-box !important;
+                text-align: left !important;
+            }
+
+            /* 帮助面板 */
+            .db-help-card {
+                width: 640px !important;
+            }
+
+            .db-help-title {
+                margin: 0 0 12px !important;
+                padding: 0 !important;
+                font-size: 18px !important;
+                font-weight: bold !important;
+                color: #222 !important;
+            }
+
+            .db-overlay-close {
+                position: absolute !important;
+                top: 8px !important;
+                right: 12px !important;
+                border: none !important;
+                background: transparent !important;
+                font-size: 26px !important;
+                line-height: 1 !important;
+                color: #888 !important;
+                cursor: pointer !important;
+                padding: 2px 6px !important;
+            }
+
+            .db-overlay-close:hover {
+                color: #222 !important;
+            }
+
+            .db-shortcut-grid {
+                display: grid !important;
+                grid-template-columns: 1fr 1fr !important;
+                gap: 4px 24px !important;
+            }
+
+            .db-shortcut-group h4 {
+                margin: 10px 0 4px !important;
+                font-size: 14px !important;
+                color: #3377aa !important;
+            }
+
+            .db-shortcut-group ul {
+                list-style: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+            }
+
+            .db-shortcut-group li {
+                display: flex !important;
+                align-items: baseline !important;
+                gap: 8px !important;
+                font-size: 13px !important;
+                line-height: 1.9 !important;
+                color: #333 !important;
+            }
+
+            .db-shortcut-group kbd {
+                display: inline-block !important;
+                padding: 1px 6px !important;
+                background: #f0f0f0 !important;
+                border: 1px solid #d5d5d5 !important;
+                border-radius: 3px !important;
+                font-family: monospace !important;
+                font-size: 12px !important;
+                color: #222 !important;
+                box-shadow: 0 1px 1px rgba(0, 0, 0, 0.1) !important;
+            }
+
+            .db-sc-desc {
+                color: #666 !important;
+                font-size: 13px !important;
+            }
+
+            /* 连播倒计时 */
+            #db-countdown.db-overlay {
+                background: rgba(0, 0, 0, 0.35) !important;
+            }
+
+            .db-countdown-card {
+                min-width: 320px !important;
+                text-align: center !important;
+            }
+
+            .db-countdown-title {
+                font-size: 13px !important;
+                color: #888 !important;
+                letter-spacing: 1px !important;
+                margin-bottom: 6px !important;
+            }
+
+            .db-countdown-text {
+                font-size: 17px !important;
+                color: #222 !important;
+                margin-bottom: 14px !important;
+                line-height: 1.5 !important;
+            }
+
+            .db-countdown-cancel {
+                border: 1px solid #ccc !important;
+                background: #f6f6f6 !important;
+                border-radius: 4px !important;
+                padding: 6px 16px !important;
+                font-size: 14px !important;
+                cursor: pointer !important;
+                color: #333 !important;
+            }
+
+            .db-countdown-cancel:hover {
+                background: #eee !important;
+            }
+
+            /* 控制栏按钮 */
+            .db-actions {
+                display: flex !important;
+                align-items: center !important;
+                gap: 6px !important;
+                flex-wrap: wrap !important;
+                margin: 0 10px !important;
+            }
+
+            .db-action-btn {
+                border: 1px solid #d0d0d0 !important;
+                background: #fff !important;
+                border-radius: 4px !important;
+                padding: 4px 10px !important;
+                font-size: 13px !important;
+                line-height: 1.3 !important;
+                color: #333 !important;
+                cursor: pointer !important;
+                font-family: inherit !important;
+            }
+
+            .db-action-btn:hover {
+                background: #eaf2fa !important;
+                border-color: #3377aa !important;
+                color: #3377aa !important;
+            }
+
+            #db-rate-btn {
+                min-width: 52px !important;
+            }
+
+            /* ⌨️ 悬浮提示：内容变多，加宽一点 */
+            .db-keyboard-tooltip {
+                width: 340px !important;
+            }
+        `);
+    }
+
+    // ---- 所有 v7.1 功能的统一入口（initializePlayer 尾部调用一次）----
+    function initFeatures(player) {
+        if (featuresInited) return;
+        featuresInited = true;
+
+        installFeatureStyles();
+        initSpeedControl(player);
+        initAudioMemory(player);
+        initActions(player);
+        initPip(player);
+        initAutoScroll();
+        initOverlayFullscreenSync();
+    }
+
+    // 初始化函数
+    function initialize() {
+        console.log('开始初始化播放器增强脚本...');
+
+        // 添加样式
+        addLabelStyles();
+
+        // 显示状态
+        showScriptStatus('脚本已启动');
+
+        // 标题修复不依赖播放器，先跑起来
+        setupTitleFixer();
+
+        // 初始化播放器
+        initializePlayer().then(() => {
+            console.log('播放器初始化成功');
+        }).catch(error => {
+            console.error('播放器初始化失败:', error);
+        });
+    }
+
+    // 立即执行脚本
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initialize);
+    } else {
+        initialize();
+    }
+})();

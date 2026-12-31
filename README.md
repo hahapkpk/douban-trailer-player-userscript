@@ -1,0 +1,85 @@
+# 豆瓣电影预告片播放器优化（Tampermonkey 用户脚本）
+
+针对豆瓣电影预告片播放页 `https://movie.douban.com/trailer/*` 的播放器与预告片列表增强。
+
+## 安装 / 更新
+
+- 安装地址：https://raw.githubusercontent.com/hahapkpk/douban-trailer-player-userscript/main/douban-trailer-player.user.js
+- 脚本头部里的 `@downloadURL` / `@updateURL` 指向同一地址，装一次后 Tampermonkey 会自动检查更新。
+- 依赖：Tampermonkey（或兼容的用户脚本管理器）；`@grant GM_addStyle`、`GM_setClipboard`。
+
+## 功能（v7.1）
+
+**播放器**
+- 布局优化：16:9 播放器、列表横向滚动、标题可见、当前项 `sellect` 高亮
+- 双击画面 / `F` 全屏（只切一次）
+- 控制栏自动隐藏（video.js 的 user-active/inactive）
+- **长按 2x 加速**：按住 `Shift` 或按住画面 ≥350ms → 2x，松开还原用户倍速
+- **倍速控制 + 记忆**：`[` / `]` 调档（0.5x–3x），`0` 重置 1.0x；`#db-rate-btn` 按钮显示当前倍速并点击循环
+- **音量 / 静音记忆**：`+` / `-` 调音量（静音时自动解除静音）；音量与静音状态跨页面记住
+- 自动播放策略回退：有声自动播放被浏览器拦截时自动静音播放并提示，首次交互后恢复有声
+- **画中画**：`I` 或「画中画」按钮（浏览器不支持时不显示按钮）
+- **复制直链**：`C` 或「复制直链」按钮，复制当前预告片 mp4 直链
+- 顶部居中 HUD 提示（倍速 / 音量 / 到头提示等）
+
+**列表 / 连播**
+- 连续播放开关（首次默认关），状态会被记住
+- 播完且连播开 → 屏幕中央「连续播放 · N 秒后播放：{下一个标题}」浮层，3 秒倒计时，可 `Esc` / 点取消；切后台计时暂停
+- 已经是第一个 / 最后一个预告片时用居中 HUD 提示
+- 页面加载后自动把当前播放项水平居中到列表视口
+
+**帮助**
+- `?`（Shift + /）或「? 帮助」按钮 / ⌨️ 图标 → 快捷键帮助面板（× / `Esc` / 点遮罩关闭）
+- ⌨️ hover 提示与帮助面板共用同一份快捷键数据
+
+## 快捷键
+
+| 键 | 功能 |
+|---|---|
+| 空格 / K | 播放 / 暂停 |
+| F / 双击画面 | 全屏 |
+| 按住 Shift / 长按画面 | 2x 加速（松开还原） |
+| M | 静音 / 取消静音 |
+| ← / → | 快退 / 快进 5 秒 |
+| J / L | 快退 / 快进 10 秒 |
+| + / - | 音量 + / - 10% |
+| [ / ] | 倍速 - / + 一档 |
+| 0 | 倍速重置 1.0x |
+| N / P | 下一个 / 上一个预告片 |
+| I | 画中画 |
+| C | 复制视频直链 |
+| ? | 打开 / 关闭帮助面板 |
+| Esc | 关闭浮层 / 取消连播倒计时 |
+
+## 本地记忆（localStorage，键前缀 `dbtrailer.`）
+
+| key | 说明 |
+|---|---|
+| `dbtrailer.rate` | 倍速（全局） |
+| `dbtrailer.volume` | 音量 0–1（全局） |
+| `dbtrailer.muted` | 静音 `'0'` / `'1'`（全局） |
+| `dbtrailer.autonext` | 连续播放开关 `'0'` / `'1'`（全局） |
+
+## 选装说明
+
+- 只匹配 `https://movie.douban.com/trailer/*`（预告片页）。
+- 单文件、无构建、无外部依赖，直接由 Tampermonkey 加载。
+
+## Changelog
+
+### 7.1
+
+- 新增：长按 2x 加速（Shift / 画面长按）、倍速控制+记忆、音量/静音记忆、连续播放记忆+3 秒倒计时浮层、自动滚动到当前项、画中画、`?` 帮助面板、`C` 复制直链
+- 修正：静音状态下按 `+` / `-` 先解除静音；`N`/`P` 到头改用居中 HUD 提示
+- 头部：新增 `@homepageURL` / `@supportURL` / `@downloadURL` / `@updateURL` / `@license MIT`；新增 `@grant GM_setClipboard`
+
+### 7.0
+
+- 修复：暂停后 100ms 被自动 `play()` 顶回；播完/连播时新旧两路声音叠加
+- 修复：双击全屏两次 toggle；`fixVideoTitles` 自激循环 + DOM/console 刷屏；`window.onerror` 覆盖页面处理器
+- 修复：`duration` NaN 导致 seek 变成 NaN；`showScriptStatus` 计时器互踩；全屏 `:fullscreen` 兜底样式
+- 清理：死代码（`getVideoUrl` / `createCustomControlBar` 等）与未用 grant
+
+## License
+
+MIT
