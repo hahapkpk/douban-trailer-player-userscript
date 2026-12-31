@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      7.3
+// @version      7.4
 // @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度、音量滑块、全屏）、屏蔽播放页广告位、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
@@ -30,19 +30,20 @@
             box-sizing: border-box !important;
         }
 
-        /* 优化播放器容器 */
+        /* 优化播放器容器（v7.4：与下方 #db-control-bar 连成一张卡片：底部无外边距、下角直角、不单独投阴影） */
         #player {
             width: 100% !important;
             height: 0 !important;
             padding-bottom: 56.25% !important;  /* 16:9比例 */
             position: relative !important;
             background: #000 !important;
-            margin: 0 auto 20px !important;
+            margin: 0 auto !important;
             cursor: pointer !important;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
-            border-radius: 8px !important;
+            box-shadow: none !important;
+            border-radius: 8px 8px 0 0 !important;
             overflow: hidden !important;
             max-width: 1440px !important;  /* 增大最大宽度 */
+            box-sizing: border-box !important;
         }
 
         /* 视频元素样式 */
@@ -2221,29 +2222,31 @@
                 width: 340px !important;
             }
 
-            /* ===== v7.2 常驻控制条（#db-control-bar）· v7.3 视觉统一 ===== */
+            /* ===== v7.2 常驻控制条（#db-control-bar）· v7.4 与播放器一体卡片 ===== */
             .db-player-controls.db-control-bar {
                 display: flex !important;
                 flex-direction: column !important;
                 align-items: stretch !important;
                 justify-content: flex-start !important;
-                gap: 10px !important;
+                gap: 6px !important;
+                width: 100% !important;
                 max-width: 1440px !important;
-                margin: 10px auto !important;
-                padding: 10px 14px !important;
-                background: #1e1f22 !important;
-                color: #ddd !important;
-                border: 1px solid #303238 !important;
-                border-radius: 8px !important;
+                margin: 0 auto !important;
+                padding: 8px 14px 10px !important;
+                background: #0b0c0e !important;
+                color: #cfd2d6 !important;
+                border: none !important;
+                border-top: 1px solid #222 !important;
+                border-radius: 0 0 8px 8px !important;
                 box-sizing: border-box !important;
-                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25) !important;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
                 font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
             }
 
             .db-transport-row {
                 display: flex !important;
                 align-items: center !important;
-                gap: 10px !important;
+                gap: 8px !important;
                 flex-wrap: wrap !important;
                 width: 100% !important;
             }
@@ -2252,53 +2255,53 @@
                 display: flex !important;
                 align-items: center !important;
                 justify-content: space-between !important;
-                gap: 10px !important;
+                gap: 8px !important;
                 flex-wrap: wrap !important;
                 width: 100% !important;
-                padding-top: 8px !important;
-                border-top: 1px solid #2c2e33 !important;
+                padding-top: 6px !important;
+                border-top: 1px solid #1b1c20 !important;
             }
 
             .db-ctrl-btn {
                 display: inline-flex !important;
                 align-items: center !important;
                 justify-content: center !important;
-                min-width: 36px !important;
-                height: 34px !important;
+                min-width: 34px !important;
+                height: 32px !important;
                 padding: 0 8px !important;
-                border: 1px solid #3a3c42 !important;
+                border: none !important;
                 border-radius: 6px !important;
-                background: #2a2b30 !important;
-                color: #e8e8ec !important;
-                font-size: 13.5px !important;
+                background: transparent !important;
+                color: #cfd2d6 !important;
+                font-size: 13px !important;
                 line-height: 1 !important;
                 cursor: pointer !important;
                 font-family: inherit !important;
                 box-sizing: border-box !important;
                 flex: 0 0 auto !important;
-                transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
+                transition: background 0.15s ease, color 0.15s ease !important;
             }
 
             .db-ctrl-btn:hover {
-                background: #34363c !important;
-                border-color: #4d7fa6 !important;
+                background: rgba(255, 255, 255, 0.1) !important;
                 color: #fff !important;
             }
 
             .db-ctrl-btn:active {
-                background: #3d4046 !important;
+                background: rgba(255, 255, 255, 0.16) !important;
             }
 
             #db-play-btn {
-                min-width: 46px !important;
+                min-width: 44px !important;
+                border-radius: 8px !important;
                 background: #3377aa !important;
-                border-color: #3377aa !important;
+                border-color: transparent !important;
                 color: #fff !important;
             }
 
             #db-play-btn:hover {
                 background: #3b87c0 !important;
-                border-color: #3b87c0 !important;
+                border-color: transparent !important;
             }
 
             #db-play-btn:active {
@@ -2315,7 +2318,7 @@
                 font-size: 12.5px !important;
                 font-variant-numeric: tabular-nums !important;
                 letter-spacing: 0.3px !important;
-                color: #b6b8c0 !important;
+                color: #cfd2d6 !important;
                 white-space: nowrap !important;
                 min-width: 96px !important;
                 text-align: center !important;
@@ -2324,7 +2327,7 @@
             .db-range {
                 accent-color: #4a9ad4 !important;
                 cursor: pointer !important;
-                height: 26px !important;
+                height: 24px !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 background: transparent !important;
@@ -2339,17 +2342,17 @@
             }
 
             input.db-volume {
-                flex: 0 0 96px !important;
-                width: 96px !important;
+                flex: 0 0 90px !important;
+                width: 90px !important;
             }
 
-            /* 第二行：连续播放 + 右侧按钮组 */
+            /* 第二行：连续播放 + 右侧文字按钮组（轻量 ghost 样式） */
             .db-control-bar .db-continuous-play-label {
                 display: inline-flex !important;
                 align-items: center !important;
                 gap: 6px !important;
-                color: #cfd1d8 !important;
-                font-size: 13px !important;
+                color: #cfd2d6 !important;
+                font-size: 12.5px !important;
                 cursor: pointer !important;
                 user-select: none !important;
                 flex: 0 0 auto !important;
@@ -2363,39 +2366,38 @@
             .db-control-bar .db-actions {
                 display: flex !important;
                 align-items: center !important;
-                gap: 8px !important;
+                gap: 2px !important;
                 flex-wrap: wrap !important;
                 margin: 0 0 0 auto !important;
                 justify-content: flex-end !important;
             }
 
             .db-control-bar .db-action-btn {
-                height: 30px !important;
-                padding: 0 12px !important;
-                border: 1px solid #3a3c42 !important;
+                height: 26px !important;
+                padding: 0 8px !important;
+                border: none !important;
                 border-radius: 6px !important;
                 background: transparent !important;
-                color: #cfd1d8 !important;
-                font-size: 12.5px !important;
+                color: #cfd2d6 !important;
+                font-size: 12px !important;
                 line-height: 1 !important;
                 cursor: pointer !important;
                 font-family: inherit !important;
                 box-sizing: border-box !important;
-                transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
+                transition: background 0.15s ease, color 0.15s ease !important;
             }
 
             .db-control-bar .db-action-btn:hover {
-                background: #2e3036 !important;
-                border-color: #4d7fa6 !important;
+                background: rgba(255, 255, 255, 0.1) !important;
                 color: #fff !important;
             }
 
             .db-control-bar .db-action-btn:active {
-                background: #363941 !important;
+                background: rgba(255, 255, 255, 0.16) !important;
             }
 
             #db-rate-btn {
-                min-width: 54px !important;
+                min-width: 44px !important;
                 font-variant-numeric: tabular-nums !important;
             }
 
@@ -2443,7 +2445,7 @@
                 }
 
                 .db-control-bar .db-action-btn {
-                    height: 36px !important;
+                    height: 34px !important;
                 }
             }
         `);

@@ -79,6 +79,13 @@
 
 ## Changelog
 
+### 7.4
+
+- 视觉一体化：播放器与下方控制条合成一张卡片（去掉 20px 空隙；`#player` 底角改直角、不再单独投阴影；控制条 `#0b0c0e` 近黑底 + 顶部 1px 分隔线 + 下圆角 + 共享阴影）
+- 等宽对齐（实测 `#player` 与 `#db-control-bar` 宽度完全相等）
+- 控件变轻：静音/全屏改无框图标按钮；第二行「倍速 / 画中画 / 复制直链 / ? 帮助」改 ghost 文字按钮（12px，hover 才亮底）；间距、内边距收紧；播放键保持 `#37a` 蓝底 8px 圆角
+- 只改 CSS，功能逻辑与窄屏行为不变
+
 ### 7.3
 
 - 新增豆瓣播放页广告位屏蔽：锁空 `DoubanAdSlots` / `DoubanAdRequest`（`@grant unsafeWindow`）、清理 `dale_movie_*` 广告节点 + MutationObserver、CSS 隐藏、捕获阶段 `play` 监听把非主播放器媒体静音 + 暂停
