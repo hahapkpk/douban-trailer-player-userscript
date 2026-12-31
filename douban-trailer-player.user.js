@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      7.4
-// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度、音量滑块、全屏）、屏蔽播放页广告位、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
+// @version      7.5
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
 // @grant        GM_addStyle
@@ -691,10 +691,20 @@
             <div class="db-transport-row">
                 <button type="button" id="db-play-btn" class="db-ctrl-btn" title="播放/暂停（空格）" aria-label="播放"></button>
                 <span id="db-time" class="db-time" title="当前时间 / 总时长">--:-- / --:--</span>
-                <input type="range" id="db-seek" class="db-range db-seek" min="0" max="1000" step="1" value="0" aria-label="播放进度" title="拖动跳转">
-                <button type="button" id="db-mute-btn" class="db-ctrl-btn" title="静音/取消静音（M）" aria-label="静音">🔊</button>
-                <input type="range" id="db-volume" class="db-range db-volume" min="0" max="100" step="1" value="100" aria-label="音量" title="音量">
-                <button type="button" id="db-fullscreen-btn" class="db-ctrl-btn db-fs-btn" title="全屏/退出全屏（F）">全屏</button>
+                <div class="db-seek-wrap" id="db-seek-wrap">
+                    <div class="db-seek-track">
+                        <div class="db-seek-buffered" id="db-seek-buffered"></div>
+                        <div class="db-seek-played" id="db-seek-played"></div>
+                    </div>
+                    <div class="db-seek-thumb" id="db-seek-thumb"></div>
+                    <div class="db-seek-bubble" id="db-seek-bubble">00:00</div>
+                    <input type="range" id="db-seek" class="db-range db-seek" min="0" max="1000" step="1" value="0" aria-label="播放进度" title="拖动跳转">
+                </div>
+                <div class="db-volume-group" id="db-volume-group">
+                    <button type="button" id="db-mute-btn" class="db-ctrl-btn" title="静音/取消静音（M）" aria-label="静音"></button>
+                    <input type="range" id="db-volume" class="db-range db-volume" min="0" max="100" step="1" value="100" aria-label="音量" title="音量">
+                </div>
+                <button type="button" id="db-fullscreen-btn" class="db-ctrl-btn db-fs-btn" title="全屏/退出全屏（F）" aria-label="全屏"></button>
             </div>
             <div class="db-secondary-row">
                 <label class="db-continuous-play-label">
@@ -870,10 +880,15 @@
         }
     }
 
-    // 设置双击全屏功能
-    // 只用原生 dblclick 这一套逻辑：旧版同时在 video 的 click 里手数双击次数、又在容器上监听 dblclick，
-    // 一次双击会调用两次 toggleFullscreen（Chrome 里 fullscreenElement 是异步更新的，碰巧变成了两次
-    // requestFullscreen / 两次 exitFullscreen；一旦状态同步更新就会「进又出」）。
+    // 设置画面双击（v7.5：按位置三分区，YouTube 习惯）
+    //   左 1/3 → 快退 10 秒；右 1/3 → 快进 10 秒；中 1/3 → 全屏（F 键全屏不变）。
+    //   只用原生 dblclick 这一套逻辑（旧版曾在 video 的 click 里手数双击次数又监听 dblclick，会双触发）。
+    //   触屏双击在部分浏览器也会发 dblclick —— 按最近一次 pointerdown 的 pointerType 区分，触屏的 dblclick 直接忽略。
+    let lastPointerType = 'mouse';
+    document.addEventListener('pointerdown', (e) => {
+        lastPointerType = e.pointerType || 'mouse';
+    }, true);
+
     function setupDoubleClickFullscreen(player) {
         if (!player) return;
 
@@ -881,14 +896,34 @@
         if (!playerContainer) return;
 
         playerContainer.addEventListener('dblclick', function(e) {
-            // 双击控制栏（播放按钮 / 音量 / 进度条等）不切全屏，避免误触
+            // 双击控制栏（播放按钮 / 音量 / 进度条等）不处理，避免误触
             if (e.target && e.target.closest && e.target.closest('.vjs-control-bar')) {
+                return;
+            }
+            // 双击我们自己的常驻控制条也不处理
+            if (e.target && e.target.closest && e.target.closest('#db-control-bar')) {
                 return;
             }
 
             e.preventDefault();
             e.stopPropagation();
-            toggleFullscreen(playerContainer);
+
+            // 触屏双击：不分区 seek、也不切全屏，避免和滑动 / 长按打架
+            if (lastPointerType === 'touch') return;
+
+            const rect = playerContainer.getBoundingClientRect();
+            if (!rect.width) {
+                toggleFullscreen(playerContainer);
+                return;
+            }
+            const ratio = (e.clientX - rect.left) / rect.width;
+            if (ratio < 1 / 3) {
+                if (seekRelative(-10) !== null) showHud('快退 10 秒');
+            } else if (ratio > 2 / 3) {
+                if (seekRelative(10) !== null) showHud('快进 10 秒');
+            } else {
+                toggleFullscreen(playerContainer);
+            }
         });
     }
 
@@ -1549,16 +1584,20 @@
     }
 
     function initSpeedBoostPointer(player) {
-        // 长按画面 ≥350ms 也进入 2x；松手时吞掉紧跟的那次 click（否则 video.js 会把长按当单击暂停/双击全屏）
+        // 画面手势：长按 ≥350ms = 临时 2x（鼠标 / 触屏）；v7.5 加触屏滑动：
+        //   水平滑 = 拖动进度（整屏宽 ≈ 60 秒），垂直滑 = 音量（整屏高 ≈ 100%，上滑加下滑减）；
+        //   位移 > 12px 取消长按判定改滑动；轻点（<12px）不拦，走原生点击。
+        // 松手时吞掉紧跟的 click / mousedown（否则 video.js / 豆瓣会把手势当成单击暂停）
         const container = player.closest('#player') || document.getElementById('player');
         if (!container) return;
 
         let pressTimer = null;
         let suppressClick = false;
         let suppressTimer = null;
+        let touch = null; // 触屏手势状态：{ id, x0, y0, w, h, ct0, vol0, mode: null|'h'|'v', target }
 
         const canBoost = (e) => {
-            if (e.button !== undefined && e.button !== 0) return false;
+            if (e.pointerType !== 'touch' && e.button !== undefined && e.button !== 0) return false;
             const p = getVideoElement();
             if (!p || p.paused) return false;
             const t = e.target;
@@ -1566,47 +1605,126 @@
             return true;
         };
 
+        const armSuppress = (ms) => {
+            suppressClick = true;
+            clearTimeout(suppressTimer);
+            suppressTimer = setTimeout(() => { suppressClick = false; }, ms || 400);
+        };
+
+        const beginLongPress = () => {
+            pressTimer = null;
+            // 实测：豆瓣播放器在 mousedown 时就会把正在播放的视频暂停（不是 video.js 的 click）。
+            // 长按成立时把它恢复并立刻进入 2x；松手由 endPress 恢复倍速、吞掉紧随的 click。
+            const pNow = getVideoElement();
+            if (!pNow) return;
+            if (pNow.paused) {
+                const pr = pNow.play();
+                if (pr && pr.catch) pr.catch(() => {
+                    // 恢复失败（极少数自动播放策略场景）：撤销加速状态
+                    boostActive = false;
+                    hideHud();
+                });
+            }
+            boostActive = true;
+            try { pNow.playbackRate = Math.max(2, userRate); } catch (err) {}
+            showHud(`⏩ ${formatRate(pNow.playbackRate)}`, { sticky: true });
+            suppressClick = true;
+        };
+
         container.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'touch') {
+                const p = getVideoElement();
+                const t = e.target;
+                if (!p || (t && t.closest && (t.closest('.vjs-control-bar') || t.closest('#db-control-bar')))) return;
+                const rect = container.getBoundingClientRect();
+                touch = {
+                    id: e.pointerId,
+                    x0: e.clientX, y0: e.clientY,
+                    w: rect.width || 1, h: rect.height || 1,
+                    ct0: p.currentTime,
+                    vol0: p.volume,
+                    mode: null,
+                    target: null
+                };
+                if (canBoost(e)) {
+                    clearTimeout(pressTimer);
+                    pressTimer = setTimeout(beginLongPress, 350);
+                }
+                return;
+            }
             if (!canBoost(e)) return;
             clearTimeout(pressTimer);
-            pressTimer = setTimeout(() => {
-                pressTimer = null;
-                // 实测：豆瓣播放器在 mousedown 时就会把正在播放的视频暂停（不是 video.js 的 click）。
-                // 长按成立时把它恢复并立刻进入 2x；松手由 endPress 恢复倍速、吞掉紧随的 click。
-                const pNow = getVideoElement();
-                if (!pNow) return;
-                if (pNow.paused) {
-                    const pr = pNow.play();
-                    if (pr && pr.catch) pr.catch(() => {
-                        // 恢复失败（极少数自动播放策略场景）：撤销加速状态
-                        boostActive = false;
-                        hideHud();
-                    });
-                }
-                boostActive = true;
-                try { pNow.playbackRate = Math.max(2, userRate); } catch (err) {}
-                showHud(`⏩ ${formatRate(pNow.playbackRate)}`, { sticky: true });
-                suppressClick = true;
-            }, 350);
+            pressTimer = setTimeout(beginLongPress, 350);
         });
 
-        const endPress = () => {
+        container.addEventListener('pointermove', (e) => {
+            if (!touch || e.pointerId !== touch.id) return;
+            const dx = e.clientX - touch.x0;
+            const dy = e.clientY - touch.y0;
+            if (!touch.mode) {
+                if (Math.abs(dx) <= 12 && Math.abs(dy) <= 12) return;
+                // 位移超过阈值：取消长按（若已进 2x 则先退出），判定滑动方向
+                if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+                if (boostActive) stopSpeedBoost();
+                touch.mode = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
+            }
+            const p = getVideoElement();
+            if (!p) return;
+            if (touch.mode === 'h') {
+                // 水平滑：整屏宽 ≈ 60 秒；HUD 实时显示目标时间，松手才提交
+                const deltaSec = (dx / touch.w) * 60;
+                const dur = Number.isFinite(p.duration) && p.duration > 0 ? p.duration : Infinity;
+                const target = Math.min(Math.max(0, touch.ct0 + deltaSec), dur);
+                touch.target = target;
+                showHud(`${deltaSec < 0 ? '快退' : '快进'} ${fmtTime(target)}`, { sticky: true });
+            } else {
+                // 垂直滑：上滑加音量、下滑减音量；整屏高 ≈ 100%；静音时先解除静音
+                const v = Math.min(1, Math.max(0, touch.vol0 + (-dy / touch.h)));
+                if (p.muted) p.muted = false;
+                p.volume = Math.round(v * 100) / 100;
+                showHud(`音量 ${Math.round(v * 100)}%`, { sticky: true });
+            }
+        });
+
+        const endPress = (e) => {
             if (pressTimer) {
                 clearTimeout(pressTimer);
                 pressTimer = null;
             }
+            if (touch && (!e || e.pointerId === undefined || e.pointerId === touch.id)) {
+                const t = touch;
+                touch = null;
+                if (t.mode === 'h') {
+                    const p = getVideoElement();
+                    if (p && t.target !== null && Number.isFinite(t.target)) {
+                        try { p.currentTime = t.target; } catch (err) {}
+                        showHud(`${t.target >= t.ct0 ? '快进' : '快退'}至 ${fmtTime(t.target)}`);
+                    }
+                    armSuppress(500);
+                } else if (t.mode === 'v') {
+                    const p = getVideoElement();
+                    if (p) showHud(`音量 ${Math.round(p.volume * 100)}%`);
+                    armSuppress(500);
+                }
+                // mode === null（轻点）：不拦截，原生 click 生效
+            }
             if (boostActive) {
                 stopSpeedBoost();
-                suppressClick = true;
-                clearTimeout(suppressTimer);
-                suppressTimer = setTimeout(() => { suppressClick = false; }, 400);
+                armSuppress(400);
             }
         };
         container.addEventListener('pointerup', endPress);
         container.addEventListener('pointercancel', endPress);
         container.addEventListener('pointerleave', endPress);
 
-        // 捕获阶段吞掉长按之后的那一次 click（video.js 的 handleTechClick_ 只在冒泡/目标阶段）
+        // 捕获阶段吞掉长按 / 滑动之后紧跟的 click 与 mousedown：
+        //   video.js 的 handleTechClick_ 在目标/冒泡阶段；豆瓣的「点画面暂停」挂在 mousedown 上；
+        //   触屏的兼容鼠标事件（mousedown → click）也会走这里
+        document.addEventListener('mousedown', (e) => {
+            if (!suppressClick) return;
+            e.stopPropagation();
+            e.preventDefault();
+        }, true);
         document.addEventListener('click', (e) => {
             if (!suppressClick) return;
             suppressClick = false;
@@ -1837,7 +1955,12 @@
     function updatePipButton() {
         if (!pipButton) return;
         const p = getVideoElement();
-        pipButton.textContent = (p && document.pictureInPictureElement === p) ? '退出画中画' : '画中画';
+        const active = !!(p && document.pictureInPictureElement === p);
+        const label = active ? '退出画中画' : '画中画';
+        if (pipButton.dataset.label !== label) {
+            pipButton.dataset.label = label;
+            pipButton.innerHTML = `${ICONS.pip}<span>${label}</span>`;
+        }
     }
 
     function initPip(player) {
@@ -1969,12 +2092,12 @@
             pipButton.id = 'db-pip-btn';
             pipButton.className = 'db-action-btn';
             pipButton.title = '画中画（I）';
-            pipButton.textContent = '画中画';
             pipButton.addEventListener('click', (e) => {
                 e.currentTarget.blur();
                 togglePip();
             });
             bar.appendChild(pipButton);
+            updatePipButton();
         }
 
         // 复制直链按钮
@@ -1983,7 +2106,7 @@
         copyBtn.id = 'db-copy-btn';
         copyBtn.className = 'db-action-btn';
         copyBtn.title = '复制视频直链（C）';
-        copyBtn.textContent = '复制直链';
+        copyBtn.innerHTML = `${ICONS.copy}<span>复制直链</span>`;
         copyBtn.addEventListener('click', (e) => {
             e.currentTarget.blur();
             copyDirectLink();
@@ -1996,7 +2119,7 @@
         helpBtn.id = 'db-help-btn';
         helpBtn.className = 'db-action-btn';
         helpBtn.title = '快捷键帮助（?）';
-        helpBtn.textContent = '? 帮助';
+        helpBtn.innerHTML = `${ICONS.help}<span>帮助</span>`;
         helpBtn.addEventListener('click', (e) => {
             e.currentTarget.blur();
             toggleHelp();
@@ -2026,11 +2149,12 @@
                 left: 50% !important;
                 top: 14% !important;
                 transform: translateX(-50%) !important;
-                background: rgba(0, 0, 0, 0.78) !important;
-                color: #fff !important;
-                padding: 8px 18px !important;
-                border-radius: 6px !important;
-                font-size: 18px !important;
+                background: #0b0c0e !important;
+                color: #e8eaed !important;
+                border: 1px solid #222 !important;
+                padding: 7px 16px !important;
+                border-radius: 999px !important;
+                font-size: 15px !important;
                 line-height: 1.4 !important;
                 font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
                 z-index: 2147483646 !important;
@@ -2038,6 +2162,7 @@
                 opacity: 0;
                 transition: opacity 0.2s ease !important;
                 white-space: nowrap !important;
+                box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
             }
 
             /* 模态浮层（帮助 / 连播倒计时） */
@@ -2279,12 +2404,13 @@
                 font-family: inherit !important;
                 box-sizing: border-box !important;
                 flex: 0 0 auto !important;
-                transition: background 0.15s ease, color 0.15s ease !important;
+                transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease !important;
             }
 
             .db-ctrl-btn:hover {
                 background: rgba(255, 255, 255, 0.1) !important;
                 color: #fff !important;
+                transform: translateY(-1px) !important;
             }
 
             .db-ctrl-btn:active {
@@ -2373,6 +2499,9 @@
             }
 
             .db-control-bar .db-action-btn {
+                display: inline-flex !important;
+                align-items: center !important;
+                gap: 4px !important;
                 height: 26px !important;
                 padding: 0 8px !important;
                 border: none !important;
@@ -2384,12 +2513,19 @@
                 cursor: pointer !important;
                 font-family: inherit !important;
                 box-sizing: border-box !important;
-                transition: background 0.15s ease, color 0.15s ease !important;
+                transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease !important;
+            }
+
+            .db-control-bar .db-action-btn svg {
+                display: block !important;
+                pointer-events: none !important;
+                flex: 0 0 auto !important;
             }
 
             .db-control-bar .db-action-btn:hover {
                 background: rgba(255, 255, 255, 0.1) !important;
                 color: #fff !important;
+                transform: translateY(-1px) !important;
             }
 
             .db-control-bar .db-action-btn:active {
@@ -2448,6 +2584,223 @@
                     height: 34px !important;
                 }
             }
+
+            /* ===== v7.5 手势 / 进度条气泡与缓冲 / 图标按钮 / 音量折叠 / 标题气泡 / 已看完 ===== */
+            #player,
+            #player .video-js {
+                touch-action: none !important; /* 触屏滑动调进度/音量不被页面滚动抢走 */
+            }
+
+            /* 进度条（自绘 track + 透明原生 range 叠在上面负责交互） */
+            .db-seek-wrap {
+                position: relative !important;
+                flex: 1 1 200px !important;
+                min-width: 120px !important;
+                height: 24px !important;
+                display: flex !important;
+                align-items: center !important;
+                cursor: pointer !important;
+            }
+
+            .db-seek-track {
+                position: absolute !important;
+                left: 0 !important;
+                right: 0 !important;
+                top: 50% !important;
+                transform: translateY(-50%) !important;
+                height: 4px !important;
+                border-radius: 2px !important;
+                background: rgba(255, 255, 255, 0.16) !important;
+                pointer-events: none !important;
+                transition: height 0.15s ease !important;
+            }
+
+            .db-seek-buffered {
+                position: absolute !important;
+                left: 0 !important;
+                top: 0 !important;
+                bottom: 0 !important;
+                width: 0%;
+                background: rgba(255, 255, 255, 0.3) !important;
+                border-radius: 2px !important;
+            }
+
+            .db-seek-played {
+                position: absolute !important;
+                left: 0 !important;
+                top: 0 !important;
+                bottom: 0 !important;
+                width: 0%;
+                background: #4a9ad4 !important;
+                border-radius: 2px !important;
+            }
+
+            .db-seek-thumb {
+                position: absolute !important;
+                top: 50% !important;
+                left: 0%;
+                width: 10px !important;
+                height: 10px !important;
+                margin: -5px 0 0 -5px !important;
+                border-radius: 50% !important;
+                background: #fff !important;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45) !important;
+                pointer-events: none !important;
+                transform: scale(0.85) !important;
+                transition: transform 0.15s ease !important;
+                z-index: 2 !important;
+            }
+
+            .db-seek-wrap:hover .db-seek-track,
+            .db-seek-wrap.seeking .db-seek-track {
+                height: 6px !important;
+            }
+
+            .db-seek-wrap:hover .db-seek-thumb,
+            .db-seek-wrap.seeking .db-seek-thumb {
+                transform: scale(1.25) !important;
+            }
+
+            .db-seek-bubble {
+                position: absolute !important;
+                bottom: 22px !important;
+                left: 0%;
+                transform: translateX(-50%) !important;
+                background: #0b0c0e !important;
+                color: #e8eaed !important;
+                border: 1px solid #222 !important;
+                border-radius: 4px !important;
+                padding: 2px 6px !important;
+                font-size: 11px !important;
+                font-variant-numeric: tabular-nums !important;
+                white-space: nowrap !important;
+                pointer-events: none !important;
+                opacity: 0 !important;
+                visibility: hidden !important;
+                transition: opacity 0.12s ease !important;
+                z-index: 6 !important;
+            }
+
+            .db-seek-bubble.show {
+                opacity: 1 !important;
+                visibility: visible !important;
+            }
+
+            input.db-seek {
+                position: absolute !important;
+                left: 0 !important;
+                top: 0 !important;
+                width: 100% !important;
+                height: 100% !important;
+                min-width: 0 !important;
+                flex: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                opacity: 0 !important;
+                cursor: pointer !important;
+            }
+
+            /* 窄屏：进度条 wrapper 独占一行（沿用之前 input 的规则） */
+            @media (max-width: 768px) {
+                .db-control-bar .db-seek-wrap {
+                    flex: 1 1 100% !important;
+                    order: 10 !important;
+                    min-width: 0 !important;
+                    height: 32px !important;
+                }
+            }
+
+            /* 音量折叠：桌面（hover:hover + pointer:fine）默认收起，hover / focus-within 展开；触屏常驻 */
+            .db-volume-group {
+                display: flex !important;
+                align-items: center !important;
+                gap: 4px !important;
+                flex: 0 0 auto !important;
+            }
+
+            @media (hover: hover) and (pointer: fine) {
+                .db-volume-group input.db-volume {
+                    opacity: 0 !important;
+                    transform: scaleX(0) !important;
+                    transform-origin: left center !important;
+                    pointer-events: none !important;
+                    transition: opacity 0.18s ease, transform 0.18s ease !important;
+                }
+
+                .db-volume-group:hover input.db-volume,
+                .db-volume-group:focus-within input.db-volume {
+                    opacity: 1 !important;
+                    transform: scaleX(1) !important;
+                    pointer-events: auto !important;
+                }
+            }
+
+            /* 右下角状态提示与 HUD 同风格（胶囊 / 同底色 / 同边框） */
+            #db-script-status {
+                background: #0b0c0e !important;
+                color: #e8eaed !important;
+                border: 1px solid #222 !important;
+                border-radius: 999px !important;
+                padding: 5px 12px !important;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25) !important;
+            }
+
+            /* 缩略图列表：已看完（灰度 + 左上角 ✓ 角标；右上角留给选中项的「正在播放」） */
+            .video-list-col li.db-watched a.pr-video img {
+                filter: grayscale(1) brightness(0.78) !important;
+            }
+
+            .video-list-col li.db-watched::before {
+                content: "✓" !important;
+                position: absolute !important;
+                top: 8px !important;
+                left: 8px !important;
+                width: 20px !important;
+                height: 20px !important;
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                background: rgba(51, 119, 170, 0.95) !important;
+                color: #fff !important;
+                font-size: 12px !important;
+                font-weight: bold !important;
+                line-height: 1 !important;
+                border-radius: 50% !important;
+                z-index: 4 !important;
+                visibility: visible !important;
+                opacity: 1 !important;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+            }
+
+            /* 缩略图 hover 完整标题气泡（fixed 悬浮层，不受列表 overflow 裁剪） */
+            #db-title-tip {
+                position: fixed !important;
+                left: 0 !important;
+                top: 0 !important;
+                max-width: 320px !important;
+                background: #0b0c0e !important;
+                color: #f0f1f3 !important;
+                border: 1px solid #222 !important;
+                border-radius: 6px !important;
+                padding: 6px 10px !important;
+                font-size: 12px !important;
+                line-height: 1.5 !important;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+                white-space: normal !important;
+                word-break: break-word !important;
+                z-index: 2147483645 !important;
+                pointer-events: none !important;
+                opacity: 0 !important;
+                visibility: hidden !important;
+                transition: opacity 0.12s ease !important;
+                box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3) !important;
+            }
+
+            #db-title-tip.show {
+                opacity: 1 !important;
+                visibility: visible !important;
+            }
         `);
     }
 
@@ -2457,6 +2810,19 @@
     // =========================================================================
     const ICON_PLAY = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
     const ICON_PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+    // v7.5：统一线性 SVG 图标集（viewBox 24 / stroke-width 2 / currentColor / 圆头）
+    function svgWrap(inner, size) {
+        return `<svg viewBox="0 0 24 24" width="${size || 18}" height="${size || 18}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+    }
+    const ICONS = {
+        volume: svgWrap('<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>'),
+        mute: svgWrap('<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>'),
+        fullscreen: svgWrap('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+        exitFullscreen: svgWrap('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
+        pip: svgWrap('<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="6" height="5" rx="1"/>', 14),
+        copy: svgWrap('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>', 14),
+        help: svgWrap('<circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.8 2.8 0 1 1 4.4 2.3c-.9.6-1.6 1.2-1.6 2.3"/><circle cx="12" cy="17.2" r=".7" fill="currentColor" stroke="none"/>', 14)
+    };
     let seekDragging = false; // 进度条拖动中：timeupdate 不能把滑块拉回去
 
     function fmtTime(sec) {
@@ -2494,9 +2860,17 @@
             const txt = `${fmtTime(p.currentTime)} / ${fmtTime(dur)}`;
             if (timeEl.textContent !== txt) timeEl.textContent = txt;
         }
-        if (seek && !seekDragging && Number.isFinite(dur) && dur > 0) {
-            const v = String(Math.round(Math.min(1, Math.max(0, p.currentTime / dur)) * 1000));
-            if (seek.value !== v) seek.value = v;
+        if (!seekDragging) {
+            if (Number.isFinite(dur) && dur > 0) {
+                const frac = Math.min(1, Math.max(0, p.currentTime / dur));
+                if (seek) {
+                    const v = String(Math.round(frac * 1000));
+                    if (seek.value !== v) seek.value = v;
+                }
+                setSeekVisual(frac);
+            } else {
+                setSeekVisual(0);
+            }
         }
     }
 
@@ -2508,8 +2882,11 @@
         const v = String(Math.round(Math.min(1, Math.max(0, p.volume)) * 100));
         if (vol.value !== v) vol.value = v;
         const silent = p.muted || p.volume === 0;
-        const icon = silent ? '🔇' : '🔊';
-        if (muteBtn.textContent !== icon) muteBtn.textContent = icon;
+        const iconKey = silent ? 'mute' : 'volume';
+        if (muteBtn.dataset.icon !== iconKey) {
+            muteBtn.dataset.icon = iconKey;
+            muteBtn.innerHTML = ICONS[iconKey];
+        }
         muteBtn.title = silent ? '取消静音（M）' : '静音（M）';
         muteBtn.setAttribute('aria-label', silent ? '取消静音' : '静音');
     }
@@ -2517,8 +2894,14 @@
     function updateFullscreenButton() {
         const btn = document.getElementById('db-fullscreen-btn');
         if (!btn) return;
-        const txt = document.fullscreenElement ? '退出全屏' : '全屏';
-        if (btn.textContent !== txt) btn.textContent = txt;
+        const fs = !!document.fullscreenElement;
+        const key = fs ? 'exitFullscreen' : 'fullscreen';
+        if (btn.dataset.icon !== key) {
+            btn.dataset.icon = key;
+            btn.innerHTML = ICONS[key];
+        }
+        btn.title = fs ? '退出全屏（F）' : '全屏（F）';
+        btn.setAttribute('aria-label', fs ? '退出全屏' : '全屏');
     }
 
     function initTransportBar(player) {
@@ -2551,6 +2934,20 @@
         });
 
         // 2) 进度条：拖动中 seekDragging=true（timeupdate 不覆盖滑块），松手（change/pointerup）才提交 seek
+        //    v7.5：hover 时间气泡 + 已缓冲段 + 自绘进度轨道（原生 range 透明叠在上面负责交互）
+        const seekWrap = document.getElementById('db-seek-wrap');
+        const seekBubble = document.getElementById('db-seek-bubble');
+
+        const bubbleAt = (frac, text) => {
+            if (!seekBubble) return;
+            seekBubble.textContent = text;
+            seekBubble.style.left = (Math.min(1, Math.max(0, frac)) * 100).toFixed(3) + '%';
+            seekBubble.classList.add('show');
+        };
+        const hideBubble = () => {
+            if (seekBubble) seekBubble.classList.remove('show');
+        };
+
         const commitSeek = () => {
             const p = getVideoElement();
             if (p) {
@@ -2562,6 +2959,7 @@
             }
             seekDragging = false;
             seek.blur();
+            hideBubble();
             updateTimeUI();
         };
         seek.addEventListener('input', () => {
@@ -2569,14 +2967,32 @@
             if (!p) return;
             seekDragging = true;
             const dur = p.duration;
-            if (timeEl) {
-                const target = Number.isFinite(dur) && dur > 0 ? (Number(seek.value) / 1000) * dur : NaN;
-                timeEl.textContent = `${fmtTime(target)} / ${fmtTime(dur)}`;
-            }
+            const frac = Number(seek.value) / 1000;
+            const target = Number.isFinite(dur) && dur > 0 ? frac * dur : NaN;
+            if (timeEl) timeEl.textContent = `${fmtTime(target)} / ${fmtTime(dur)}`;
+            setSeekVisual(frac);
+            bubbleAt(frac, fmtTime(target));
         });
         seek.addEventListener('change', commitSeek);
         seek.addEventListener('pointerup', () => { if (seekDragging) commitSeek(); });
-        seek.addEventListener('pointercancel', () => { seekDragging = false; updateTimeUI(); });
+        seek.addEventListener('pointercancel', () => { seekDragging = false; hideBubble(); updateTimeUI(); });
+
+        // hover 气泡：跟随鼠标，离开隐藏（拖动中不抢）
+        if (seekWrap) {
+            seekWrap.addEventListener('pointermove', (e) => {
+                if (e.pointerType === 'touch' || seekDragging) return;
+                const p = getVideoElement();
+                if (!p) return;
+                const r = seekWrap.getBoundingClientRect();
+                if (!r.width) return;
+                const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+                const dur = p.duration;
+                bubbleAt(frac, fmtTime(Number.isFinite(dur) && dur > 0 ? frac * dur : NaN));
+            });
+            seekWrap.addEventListener('pointerleave', () => {
+                if (!seekDragging) hideBubble();
+            });
+        }
 
         // 3) 静音按钮
         muteBtn.addEventListener('click', () => {
@@ -2607,8 +3023,9 @@
             updatePlayButton();
             updateTimeUI();
             updateVolumeUI();
+            updateBufferedUI();
         };
-        ['play', 'playing', 'pause', 'ended', 'timeupdate', 'durationchange',
+        ['play', 'playing', 'pause', 'ended', 'timeupdate', 'durationchange', 'progress',
             'loadedmetadata', 'seeked', 'emptied', 'volumechange', 'ratechange'].forEach(ev => {
             player.addEventListener(ev, sync);
         });
@@ -2620,7 +3037,157 @@
         updatePlayButton();
         updateTimeUI();
         updateVolumeUI();
+        updateBufferedUI();
         updateFullscreenButton();
+    }
+
+    // =========================================================================
+    // v7.5 辅助：手势 seek、进度条可视化（played/thumb/buffered）、已看完标记、标题气泡
+    // =========================================================================
+    function seekRelative(delta) {
+        const p = getVideoElement();
+        if (!p) return null;
+        const d = p.duration;
+        const limit = Number.isFinite(d) && d > 0 ? d : Infinity;
+        const target = Math.min(Math.max(0, p.currentTime + delta), limit);
+        if (!Number.isFinite(target)) return null;
+        p.currentTime = target;
+        return target;
+    }
+
+    function setSeekVisual(fraction) {
+        const f = Math.min(1, Math.max(0, Number.isFinite(fraction) ? fraction : 0));
+        const pct = (f * 100).toFixed(3) + '%';
+        const played = document.getElementById('db-seek-played');
+        const thumb = document.getElementById('db-seek-thumb');
+        if (played) played.style.width = pct;
+        if (thumb) thumb.style.left = pct;
+    }
+
+    function updateBufferedUI() {
+        const p = getVideoElement();
+        const el = document.getElementById('db-seek-buffered');
+        if (!p || !el) return;
+        const dur = p.duration;
+        let frac = 0;
+        if (Number.isFinite(dur) && dur > 0 && p.buffered && p.buffered.length) {
+            const b = p.buffered;
+            let end = 0;
+            for (let i = 0; i < b.length; i++) {
+                if (b.start(i) <= p.currentTime + 0.5 && b.end(i) >= p.currentTime) { end = b.end(i); break; }
+            }
+            if (!end) {
+                for (let i = 0; i < b.length; i++) end = Math.max(end, b.end(i));
+            }
+            frac = Math.min(1, end / dur);
+        }
+        el.style.width = (frac * 100).toFixed(2) + '%';
+    }
+
+    // ---- 已看完标记：localStorage['dbtrailer.watched'] = JSON { trailerId: 1 } ----
+    const WATCHED_KEY = 'dbtrailer.watched';
+    let watchedMarkedCurrent = false;
+
+    function getWatchedMap() {
+        try {
+            const j = JSON.parse(dbGet(WATCHED_KEY) || '{}');
+            return (j && typeof j === 'object') ? j : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function trailerIdFromHref(href) {
+        const m = /\/trailer\/(\d+)/.exec(href || '');
+        return m ? m[1] : null;
+    }
+
+    function applyWatchedMarks() {
+        const map = getWatchedMap();
+        document.querySelectorAll('.video-list-col li').forEach(li => {
+            const a = li.querySelector('a.pr-video');
+            const id = trailerIdFromHref(a && a.getAttribute('href'));
+            li.classList.toggle('db-watched', !!(id && map[id]));
+        });
+    }
+
+    function markCurrentWatched() {
+        if (watchedMarkedCurrent) return;
+        const cur = document.querySelector('.video-list-col li.sellect');
+        if (!cur) return;
+        const a = cur.querySelector('a.pr-video');
+        const id = trailerIdFromHref(a && a.getAttribute('href'));
+        if (!id) return;
+        const map = getWatchedMap();
+        if (!map[id]) {
+            map[id] = 1;
+            dbSet(WATCHED_KEY, JSON.stringify(map));
+        }
+        watchedMarkedCurrent = true;
+        applyWatchedMarks();
+    }
+
+    function checkWatchedProgress() {
+        const p = getVideoElement();
+        if (!p) return;
+        if (p.ended) { markCurrentWatched(); return; }
+        if (Number.isFinite(p.duration) && p.duration > 0 && p.currentTime / p.duration >= 0.9) {
+            markCurrentWatched();
+        }
+    }
+
+    function initWatchedMarks() {
+        applyWatchedMarks();
+        const p = getVideoElement();
+        if (p) {
+            p.addEventListener('ended', checkWatchedProgress);
+            p.addEventListener('timeupdate', checkWatchedProgress);
+        }
+    }
+
+    // ---- 列表缩略图 hover 完整标题气泡（鼠标；触屏不显示）----
+    function initTitleTooltip() {
+        if (!window.matchMedia || !window.matchMedia('(hover: hover)').matches) return;
+        const list = document.getElementById('video-list');
+        if (!list || list.dataset.dbTitleTip === '1') return;
+        list.dataset.dbTitleTip = '1';
+
+        let tip = document.getElementById('db-title-tip');
+        if (!tip) {
+            tip = document.createElement('div');
+            tip.id = 'db-title-tip';
+            tip.className = 'db-title-tip';
+            document.body.appendChild(tip);
+        }
+
+        const show = (li) => {
+            const strong = li.querySelector('strong');
+            const text = strong ? (strong.textContent || '').trim() : '';
+            if (!text) return;
+            tip.textContent = text;
+            tip.classList.add('show');
+            const r = li.getBoundingClientRect();
+            const tr = tip.getBoundingClientRect();
+            const cx = Math.min(Math.max(r.left + r.width / 2, tr.width / 2 + 8), window.innerWidth - tr.width / 2 - 8);
+            let top = r.top - tr.height - 8;
+            if (top < 4) top = r.bottom + 8;
+            tip.style.left = Math.round(cx) + 'px';
+            tip.style.top = Math.round(top) + 'px';
+        };
+        const hide = () => tip.classList.remove('show');
+
+        list.addEventListener('pointerover', (e) => {
+            if (e.pointerType === 'touch') return;
+            const li = e.target && e.target.closest ? e.target.closest('.video-list-col li') : null;
+            if (li) show(li);
+        });
+        list.addEventListener('pointerout', (e) => {
+            const li = e.target && e.target.closest ? e.target.closest('.video-list-col li') : null;
+            if (!li) return;
+            if (e.relatedTarget && li.contains(e.relatedTarget)) return; // 在 li 内部移动不隐藏
+            hide();
+        });
+        window.addEventListener('scroll', hide, true);
     }
 
     // ---- 所有 v7.1+ 功能的统一入口（initializePlayer 尾部调用一次）----
@@ -2636,6 +3203,8 @@
         initAutoScroll();
         initOverlayFullscreenSync();
         initTransportBar(player);
+        initWatchedMarks();
+        initTitleTooltip();
     }
 
     // 初始化函数
