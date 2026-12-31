@@ -1,12 +1,24 @@
 # 豆瓣电影预告片播放器优化（Tampermonkey 用户脚本）
 
-针对豆瓣电影预告片播放页 `https://movie.douban.com/trailer/*` 的播放器与预告片列表增强。
+针对豆瓣电影预告片播放页 `https://movie.douban.com/trailer/*`（桌面版）与 `https://m.douban.com/movie/trailer/*`（手机版）的播放器与预告片列表增强。
 
 ## 安装 / 更新
 
 - 安装地址：https://raw.githubusercontent.com/hahapkpk/douban-trailer-player-userscript/main/douban-trailer-player.user.js
 - 脚本头部里的 `@downloadURL` / `@updateURL` 指向同一地址，装一次后 Tampermonkey 会自动检查更新。
 - 依赖：Tampermonkey（或兼容的用户脚本管理器）；`@grant GM_addStyle`、`GM_setClipboard`。
+
+## 功能（v8.0）
+
+**手机版支持（`https://m.douban.com/movie/trailer/*`）**
+- 自动识别手机版页面（`html.db-mobile`），桌面版样式不再影响手机页
+- 手机页视频外层包一层 `#db-mobile-player`，接入同一条常驻控制条（播放/暂停、时间、进度条、音量、倍速、画中画、复制直链、帮助、连续播放）
+- 触屏手势：左右滑调进度、上下滑调音量、长按 2x、轻点播放/暂停
+- 列表：当前预告片 `db-current` 高亮、已看完 ✓ 标记、连续播放跳到下一段
+- **屏蔽「播完换源广告」**：手机页 inline 脚本 `dale_movie_trailer_after_play` 会在预告片结束后把 `<video>` 换成广告视频自动播放 → 覆盖 `window.attachAdvertisment` 并兜底：发现 source/currentSrc 不再是原预告片地址就暂停并还原
+
+**其它**
+- 去掉看完后弹出的「其它预告片」推荐浮层（桌面版 `#player-cover`，ended 时由豆瓣 show_recommend 显示 → 脚本隐藏）
 
 ## 功能（v7.5）
 
@@ -98,6 +110,13 @@
 - 单文件、无构建、无外部依赖，直接由 Tampermonkey 加载。
 
 ## Changelog
+
+### 8.0
+
+- 支持手机版 `m.douban.com/movie/trailer/*`：独立 CSS 隔离、`#db-mobile-player` 包装 + 控制条、触屏手势、列表当前/已看完标记
+- 手机版屏蔽播完换源广告（覆盖 `attachAdvertisment` + source/currentSrc 变化兜底还原 + 广告位清理）
+- 桌面版：去掉看完后弹出的「其它预告片」推荐浮层（`#player-cover`）
+- `@match` 增加 `https://m.douban.com/movie/trailer/*`
 
 ### 7.5
 

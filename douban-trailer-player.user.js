@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      7.5
-// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链
+// @version      8.0
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链；支持手机版 m.douban.com 预告片页（屏蔽播完换源广告）
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
+// @match        https://m.douban.com/movie/trailer/*
 // @grant        GM_addStyle
 // @grant        GM_setClipboard
 // @grant        unsafeWindow
@@ -19,8 +20,16 @@
 (function() {
     'use strict';
 
-    // 添加样式
-    GM_addStyle(`
+    // v8.0：手机版（m.douban.com）与桌面版是两套完全不同的 DOM —— 用 html class 做 CSS 隔离：
+    //   html.db-desktop：桌面版专用样式（下方主 GM_addStyle 只在非手机页注入）
+    //   html.db-mobile ：手机版专用样式（installMobileStyles）
+    const IS_MOBILE = location.hostname === 'm.douban.com';
+    try {
+        document.documentElement.classList.add(IS_MOBILE ? 'db-mobile' : 'db-desktop');
+    } catch (e) {}
+
+    // 添加样式（桌面版专用；手机页 DOM 不同，跳过这整块，否则 #content / h1 等选择器会砸到手机页）
+    if (!IS_MOBILE) GM_addStyle(`
         /* 页面布局优化 */
         #content {
             width: 100% !important;
@@ -45,6 +54,9 @@
             max-width: 1440px !important;  /* 增大最大宽度 */
             box-sizing: border-box !important;
         }
+
+        /* v8.0：去掉每次看完后弹出的「其它预告片」推荐浮层（#player-cover，ended 时由豆瓣 show_recommend 显示） */
+        html.db-ended #player-cover { display: none !important; }
 
         /* 视频元素样式 */
         .video-js {
@@ -494,7 +506,7 @@
     // 取当前 video 元素。已实测：点列表里其他预告片是整页跳转（新页面、新 video 元素），
     // 页面内不会换源重建 video；这里仍按需重新查询，防止元素被重建后旧引用失效。
     function getVideoElement() {
-        return document.querySelector('video.vjs-tech, #player video');
+        return document.querySelector('video.vjs-tech, #player video') || document.querySelector('video.video, video');
     }
 
     // =========================================================================
@@ -561,6 +573,13 @@
     function setupAdBlock() {
         neutralizeDoubanAds();
         purgeAdNodes(document);
+
+        // v8.0 手机页：inline script 定义了全局 attachAdvertisment(src)（预告片播完换 source 自动放广告），
+        //   这里直接覆盖成空函数：后面 ajax 成功回调里再调用它也不会生效
+        if (IS_MOBILE) {
+            try { pageWin.attachAdvertisment = function () {}; } catch (e) {}
+            try { pageWin.DoubanAdSlots = []; } catch (e) {}
+        }
 
         // 观察后续插入的广告节点 / 非主播放器媒体
         try {
@@ -641,6 +660,9 @@
             player.addEventListener('ended', () => {
                 console.log('视频播放完成');
 
+                // v8.0：隐藏豆瓣 ended 后弹出的「其它预告片」推荐浮层（show_recommend 会显示 #player-cover）
+                document.documentElement.classList.add('db-ended');
+
                 // 兜底：结束时长按加速的临时倍速要还原（pause 事件通常已经先触发过一次）
                 stopSpeedBoost();
 
@@ -676,18 +698,9 @@
     // 全局变量，用于控制连续播放功能（v7.1：从 localStorage 读取上次的开关，首次访问默认仍为关）
     let autoPlayNextVideo = dbGet('dbtrailer.autonext') === '1';
 
-    // 添加连续播放控制UI
-    function addContinuousPlayControls() {
-        // 检查是否已存在控制按钮
-        if (document.getElementById('db-continuous-play-toggle')) {
-            return;
-        }
-
-        // 创建控制条
-        const controlsDiv = document.createElement('div');
-        controlsDiv.className = 'db-player-controls db-control-bar';
-        controlsDiv.id = 'db-control-bar';
-        controlsDiv.innerHTML = `
+    // 控制条内部 HTML（桌面版与手机版共用；元素 id 一致，共用同一套 init* 模块）
+    function controlBarInnerHTML() {
+        return `
             <div class="db-transport-row">
                 <button type="button" id="db-play-btn" class="db-ctrl-btn" title="播放/暂停（空格）" aria-label="播放"></button>
                 <span id="db-time" class="db-time" title="当前时间 / 总时长">--:-- / --:--</span>
@@ -714,6 +727,20 @@
                 <div class="db-actions" id="db-actions"></div>
             </div>
         `;
+    }
+
+    // 添加连续播放控制UI
+    function addContinuousPlayControls() {
+        // 检查是否已存在控制按钮
+        if (document.getElementById('db-continuous-play-toggle')) {
+            return;
+        }
+
+        // 创建控制条
+        const controlsDiv = document.createElement('div');
+        controlsDiv.className = 'db-player-controls db-control-bar';
+        controlsDiv.id = 'db-control-bar';
+        controlsDiv.innerHTML = controlBarInnerHTML();
 
         // 为控制区域添加样式
         GM_addStyle(`
@@ -829,13 +856,14 @@
         }
     }
 
-    // 全屏目标：优先 .video-js 播放器容器（video.js 自带全屏按钮全屏的也是它），没有就用 #player
+    // 全屏目标：优先 .video-js 播放器容器（video.js 自带全屏按钮全屏的也是它），没有就用 #player；
+    // v8.0 手机页：用 #db-mobile-player（包住 video + 控制条的 wrapper）
     function getFullscreenContainer(player) {
         if (player && player.closest) {
-            const container = player.closest('.video-js') || player.closest('#player');
+            const container = player.closest('.video-js') || player.closest('#player') || player.closest('#db-mobile-player');
             if (container) return container;
         }
-        return document.querySelector('.video-js') || document.querySelector('#player');
+        return document.querySelector('.video-js') || document.querySelector('#player') || document.querySelector('#db-mobile-player');
     }
 
     // 进入 / 退出全屏
@@ -1100,8 +1128,43 @@
         });
     }
 
-    // 取当前项相邻的预告片 li（dir: 1 下一个 / -1 上一个）；跨列时取相邻列的开头/末尾
+    // v8.0：手机页 trailer 列表（section.trailers .photo-list li）—— 按 DOM 顺序展开所有 li
+    function getMobileTrailerLis() {
+        return Array.from(document.querySelectorAll('section.trailers .photo-list li'))
+            .filter(li => li.querySelector('a[href*="/movie/trailer/"]'));
+    }
+
+    // 当前正在看的 trailer 对应的 li（桌面：li.sellect；手机：按 URL 里的 trailer id 匹配）
+    function getCurrentTrailerLi() {
+        if (IS_MOBILE) {
+            const m = /\/trailer\/(\d+)/.exec(location.pathname);
+            const id = m ? m[1] : null;
+            if (!id) return null;
+            const re = new RegExp('/movie/trailer/' + id + '(?:[/?#]|$)');
+            return getMobileTrailerLis().find(li => {
+                const a = li.querySelector('a[href*="/movie/trailer/"]');
+                return a && re.test(a.getAttribute('href') || '');
+            }) || null;
+        }
+        return document.querySelector('.video-list-col li.sellect');
+    }
+
+    // 取 li 里的 trailer id（桌面 a.pr-video / 手机 a[href*="/movie/trailer/"]）
+    function getLiTrailerId(li) {
+        if (!li) return null;
+        const a = li.querySelector('a.pr-video') || li.querySelector('a[href*="/movie/trailer/"]');
+        return trailerIdFromHref(a && a.getAttribute('href'));
+    }
+
+    // 取当前项相邻的预告片 li（dir: 1 下一个 / -1 上一个）；桌面跨列时取相邻列的开头/末尾
     function getAdjacentLi(dir) {
+        if (IS_MOBILE) {
+            const lis = getMobileTrailerLis();
+            const i = lis.indexOf(getCurrentTrailerLi());
+            if (i < 0) return null;
+            return lis[i + dir] || null;
+        }
+
         const currentVideo = document.querySelector('.video-list-col li.sellect');
         if (!currentVideo) return null;
 
@@ -1129,22 +1192,25 @@
         return prevVideo || null;
     }
 
-    // li → { href, title, li }；没有链接时返回 null
+    // li → { href, title, li }；没有链接时返回 null（v8.0：兼容手机页 a.title）
     function getNavTarget(li) {
         if (!li) return null;
-        const videoLink = li.querySelector('a.pr-video');
+        const videoLink = li.querySelector('a.pr-video') || li.querySelector('a.title[href]') || li.querySelector('a[href*="/movie/trailer/"]');
         if (!videoLink) return null;
         const href = videoLink.getAttribute('href');
         if (!href) return null;
         const strong = li.querySelector('strong');
-        return { href, title: strong ? (strong.textContent || '').trim() : '', li };
+        const titleAnchor = li.querySelector('a.title');
+        const title = strong ? (strong.textContent || '').trim()
+            : (titleAnchor ? ((titleAnchor.textContent || '').trim() || (titleAnchor.getAttribute('title') || '').trim()) : '');
+        return { href, title, li };
     }
 
     // 播放下一个预告片
     function playNextVideo() {
         cancelCountdown();
         // 查找当前视频
-        const currentVideo = document.querySelector('.video-list-col li.sellect');
+        const currentVideo = getCurrentTrailerLi();
         if (!currentVideo) {
             console.log('未找到当前播放项');
             return;
@@ -1165,7 +1231,7 @@
     function playPreviousVideo() {
         cancelCountdown();
         // 查找当前视频
-        const currentVideo = document.querySelector('.video-list-col li.sellect');
+        const currentVideo = getCurrentTrailerLi();
         if (!currentVideo) {
             console.log('未找到当前播放项');
             return;
@@ -1588,7 +1654,7 @@
         //   水平滑 = 拖动进度（整屏宽 ≈ 60 秒），垂直滑 = 音量（整屏高 ≈ 100%，上滑加下滑减）；
         //   位移 > 12px 取消长按判定改滑动；轻点（<12px）不拦，走原生点击。
         // 松手时吞掉紧跟的 click / mousedown（否则 video.js / 豆瓣会把手势当成单击暂停）
-        const container = player.closest('#player') || document.getElementById('player');
+        const container = player.closest('#player') || document.getElementById('player') || player;
         if (!container) return;
 
         let pressTimer = null;
@@ -3030,7 +3096,7 @@
             player.addEventListener(ev, sync);
         });
         // ended 后用户又点播放 / 按空格重播：取消还没到点的连播倒计时，别 3 秒后被强跳走
-        player.addEventListener('play', () => { if (countdown) cancelCountdown(); });
+        player.addEventListener('play', () => { document.documentElement.classList.remove('db-ended'); if (countdown) cancelCountdown(); });
         document.addEventListener('fullscreenchange', updateFullscreenButton);
 
         // 初始状态
@@ -3104,6 +3170,13 @@
 
     function applyWatchedMarks() {
         const map = getWatchedMap();
+        if (IS_MOBILE) {
+            getMobileTrailerLis().forEach(li => {
+                const id = getLiTrailerId(li);
+                li.classList.toggle('db-watched', !!(id && map[id]));
+            });
+            return;
+        }
         document.querySelectorAll('.video-list-col li').forEach(li => {
             const a = li.querySelector('a.pr-video');
             const id = trailerIdFromHref(a && a.getAttribute('href'));
@@ -3113,10 +3186,9 @@
 
     function markCurrentWatched() {
         if (watchedMarkedCurrent) return;
-        const cur = document.querySelector('.video-list-col li.sellect');
+        const cur = getCurrentTrailerLi();
         if (!cur) return;
-        const a = cur.querySelector('a.pr-video');
-        const id = trailerIdFromHref(a && a.getAttribute('href'));
+        const id = getLiTrailerId(cur);
         if (!id) return;
         const map = getWatchedMap();
         if (!map[id]) {
@@ -3137,6 +3209,10 @@
     }
 
     function initWatchedMarks() {
+        if (IS_MOBILE) {
+            const cur = getCurrentTrailerLi();
+            if (cur) cur.classList.add('db-current');
+        }
         applyWatchedMarks();
         const p = getVideoElement();
         if (p) {
@@ -3207,6 +3283,247 @@
         initTitleTooltip();
     }
 
+    // =========================================================================
+    // v8.0 手机版（m.douban.com/movie/trailer/*）
+    //   手机页 DOM 完全不同：<video class="video" controls> + section.trailers 列表，没有 #player / video.js
+    //   策略：跳过桌面版全部样式/初始化；在 video 正下方插同款 #db-control-bar（复用共用模块），
+    //         包一层 #db-mobile-player（包 video + 条，兼作全屏目标）；盖掉 attachAdvertisment 防播完换源广告
+    // =========================================================================
+    let mobileStylesInstalled = false;
+    let mobileTrailerSrc = null;
+    let mobileAdRestoreAt = 0;
+
+    function installMobileStyles() {
+        if (mobileStylesInstalled) return;
+        mobileStylesInstalled = true;
+        GM_addStyle(`
+            /* ===== v8.0 手机版（html.db-mobile） ===== */
+            html.db-mobile #db-mobile-player {
+                position: relative !important;
+                margin: 12px 0 10px !important;
+                background: #0b0c0e !important;
+                border-radius: 8px !important;
+                overflow: hidden !important;
+            }
+            html.db-mobile #db-mobile-player > video {
+                display: block !important;
+                width: 100% !important;
+                margin: 0 !important;
+                background: #000 !important;
+            }
+            html.db-mobile #db-mobile-player .db-player-controls.db-control-bar {
+                max-width: none !important;
+                width: 100% !important;
+                margin: 0 !important;
+                border-radius: 0 !important;
+                border: none !important;
+                border-top: 1px solid #222 !important;
+                box-shadow: none !important;
+                padding: 8px 10px 10px !important;
+            }
+            /* 手机版音量条常驻（不采用桌面版的 hover 折叠） */
+            html.db-mobile .db-control-bar .db-volume-group input.db-volume {
+                flex: 0 0 84px !important;
+                width: 84px !important;
+                opacity: 1 !important;
+                transform: none !important;
+                pointer-events: auto !important;
+                min-width: 0 !important;
+            }
+            /* 手机窄屏：HUD 不溢出 */
+            html.db-mobile #db-hud {
+                max-width: 90vw !important;
+                white-space: normal !important;
+                text-align: center !important;
+                font-size: 13px !important;
+                padding: 6px 12px !important;
+            }
+            html.db-mobile #db-script-status {
+                max-width: 80vw !important;
+                font-size: 11px !important;
+            }
+            /* 全屏：wrapper 进全屏，video 占满剩余高度，控制条贴底 */
+            html.db-mobile #db-mobile-player:fullscreen {
+                display: flex !important;
+                flex-direction: column !important;
+                justify-content: center !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                margin: 0 !important;
+                border-radius: 0 !important;
+            }
+            html.db-mobile #db-mobile-player:fullscreen > video {
+                flex: 1 1 auto !important;
+                min-height: 0 !important;
+                height: auto !important;
+                object-fit: contain !important;
+            }
+            html.db-mobile #db-mobile-player:fullscreen .db-player-controls.db-control-bar {
+                flex: 0 0 auto !important;
+            }
+            /* 手机列表：当前项高亮 + 已看完灰度 + ✓ */
+            html.db-mobile section.trailers .photo-list li {
+                position: relative !important;
+            }
+            html.db-mobile section.trailers .photo-list li.db-current a.title {
+                color: #37a !important;
+                font-weight: bold !important;
+            }
+            html.db-mobile section.trailers .photo-list li.db-current a.video {
+                box-shadow: 0 0 0 2px #37a !important;
+            }
+            html.db-mobile section.trailers .photo-list li.db-watched a.video {
+                filter: grayscale(1) brightness(0.8) !important;
+            }
+            html.db-mobile section.trailers .photo-list li.db-watched::before {
+                content: "✓" !important;
+                position: absolute !important;
+                top: 6px !important;
+                left: 6px !important;
+                width: 20px !important;
+                height: 20px !important;
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                background: rgba(51, 119, 170, 0.95) !important;
+                color: #fff !important;
+                font-size: 12px !important;
+                font-weight: bold !important;
+                line-height: 1 !important;
+                border-radius: 50% !important;
+                z-index: 4 !important;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+            }
+        `);
+    }
+
+    function buildMobilePlayer(video) {
+        if (document.getElementById('db-mobile-player')) return;
+        const wrap = document.createElement('div');
+        wrap.id = 'db-mobile-player';
+        video.parentNode.insertBefore(wrap, video);
+        wrap.appendChild(video);
+
+        const bar = document.createElement('div');
+        bar.className = 'db-player-controls db-control-bar';
+        bar.id = 'db-control-bar';
+        bar.innerHTML = controlBarInnerHTML();
+        wrap.appendChild(bar);
+
+        // 连续播放 checkbox（桌面版在 addContinuousPlayControls 里接的 change；手机版单独接）
+        const toggleCheckbox = document.getElementById('db-continuous-play-toggle');
+        if (toggleCheckbox) {
+            toggleCheckbox.addEventListener('change', function() {
+                autoPlayNextVideo = this.checked;
+                dbSet('dbtrailer.autonext', autoPlayNextVideo ? '1' : '0');
+                showHud(autoPlayNextVideo ? '已开启连续播放' : '已关闭连续播放');
+                this.blur();
+            });
+        }
+    }
+
+    function initMobileTapToggle(video) {
+        // 隐藏原生 controls 后：轻点画面 = 播放/暂停（滑动/长按会被 initSpeedBoostPointer 的 click 抑制吞掉）
+        video.addEventListener('click', () => {
+            const p = getVideoElement();
+            if (!p) return;
+            if (p.paused || p.ended) {
+                if (p.ended) {
+                    cancelCountdown();
+                    try { p.currentTime = 0; } catch (e) {}
+                }
+                p.play().catch(err => console.warn('播放失败:', err));
+            } else {
+                p.pause();
+            }
+        });
+    }
+
+    function initMobileAdGuard(video) {
+        // 兑底：inline script 的「播完换 source 放广告」可能已经挂上（attachAdvertisment 在我们之前就调用过）
+        //   → 一旦发现 video 的 source/currentSrc 不再是原始预告片地址，暂停并还原
+        const s = video.querySelector('source');
+        mobileTrailerSrc = (s && s.src) || video.currentSrc || '';
+        let restoring = false;
+        const check = () => {
+            if (restoring || !mobileTrailerSrc) return;
+            const cur = video.currentSrc || (video.querySelector('source') && video.querySelector('source').src) || '';
+            if (!cur || cur === mobileTrailerSrc) return;
+            restoring = true;
+            try { video.pause(); } catch (e) {}
+            try {
+                video.querySelectorAll('source').forEach(x => x.remove());
+                const ns = document.createElement('source');
+                ns.setAttribute('src', mobileTrailerSrc);
+                ns.setAttribute('type', 'video/mp4');
+                video.appendChild(ns);
+                video.load();
+            } catch (e) {}
+            mobileAdRestoreAt = Date.now();
+            console.log('已拦截手机页换源广告:', cur.slice(0, 90));
+            setTimeout(() => { restoring = false; }, 500);
+        };
+        ['loadstart', 'emptied', 'loadedmetadata', 'durationchange'].forEach(ev => video.addEventListener(ev, check));
+        // 还原后 600ms 内若被广告处理器 play()，再按掉一次
+        video.addEventListener('play', () => {
+            if (mobileAdRestoreAt && Date.now() - mobileAdRestoreAt < 600) {
+                try { video.pause(); } catch (e) {}
+            }
+        }, true);
+        try {
+            new MutationObserver(check).observe(video, { childList: true });
+        } catch (e) {}
+    }
+
+    function initializeMobile() {
+        console.log('开始初始化手机版播放器增强...');
+        neutralizeDoubanAds();
+        purgeAdNodes(document);
+
+        const findVideo = () => document.querySelector('video.video, video');
+        const boot = (video) => {
+            if (featuresInited) return;
+            featuresInited = true;
+
+            installFeatureStyles();
+            installMobileStyles();
+
+            buildMobilePlayer(video);
+            // 原生 controls 关掉：控制权交给我们的常驻控制条 + 手势（轻点画面仍可播放/暂停）
+            try { video.controls = false; video.removeAttribute('controls'); } catch (e) {}
+
+            initMobileAdGuard(video);
+
+            initSpeedControl(video);
+            initAudioMemory(video);
+            initActions(video);
+            initPip(video);
+            initOverlayFullscreenSync();
+            initTransportBar(video);
+            initWatchedMarks();
+            initMobileTapToggle(video);
+
+            // 播完：兑底停掉长按加速；连播开着 → 3 秒倒计时跳下一个
+            video.addEventListener('ended', () => {
+                stopSpeedBoost();
+                if (autoPlayNextVideo) requestAutoNext();
+            });
+        };
+
+        const v = findVideo();
+        if (v) { boot(v); return; }
+        const mo = new MutationObserver(() => {
+            const v2 = findVideo();
+            if (v2) { try { mo.disconnect(); } catch (e) {} boot(v2); }
+        });
+        try { mo.observe(document.documentElement || document, { childList: true, subtree: true }); } catch (e) {}
+        setTimeout(() => {
+            try { mo.disconnect(); } catch (e) {}
+            const v3 = findVideo();
+            if (v3) boot(v3);
+        }, 3000);
+    }
+
     // 初始化函数
     function initialize() {
         console.log('开始初始化播放器增强脚本...');
@@ -3235,10 +3552,10 @@
     // v7.3：广告屏蔽尽早启动（document-end 时 inline script 已写好槽位，ad.release.js 异步还没跑）
     setupAdBlock();
 
-    // 立即执行脚本
+    // 立即执行脚本（手机版走独立初始化流程）
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initialize);
+        document.addEventListener('DOMContentLoaded', IS_MOBILE ? initializeMobile : initialize);
     } else {
-        initialize();
+        (IS_MOBILE ? initializeMobile : initialize)();
     }
 })();
