@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      8.0
-// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链；支持手机版 m.douban.com 预告片页（屏蔽播完换源广告）
+// @version      8.1
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链；支持手机版 m.douban.com 预告片页（屏蔽播完换源广告、两行紧凑控制条、iOS 原生全屏）
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
 // @match        https://m.douban.com/movie/trailer/*
@@ -878,14 +878,59 @@
         return document.querySelector('.video-js') || document.querySelector('#player') || document.querySelector('#db-mobile-player');
     }
 
-    // 进入 / 退出全屏
-    function toggleFullscreen(container) {
-        const fullscreenElement = document.fullscreenElement ||
+    // v8.1：iPhone / iPad 的 WebKit 不给普通元素（div）全屏 API —— target.requestFullscreen 不存在，
+    //   document.fullscreenElement 恒为 null，以前直接 return，所以点全屏按钮毫无反应。
+    //   兜底：元素全屏不可用 / 被拒时，改用 <video> 自己的 webkitEnterFullscreen()（iOS 原生全屏播放器）。
+    let nativeVideoFSControlsBackup = null;
+
+    function isNativeVideoFullscreen() {
+        const v = getVideoElement();
+        if (!v) return false;
+        return !!(v.webkitDisplayingFullscreen || v.webkitPresentationMode === 'fullscreen');
+    }
+
+    function isFullscreenActive() {
+        return !!(document.fullscreenElement ||
             document.webkitFullscreenElement ||
             document.mozFullScreenElement ||
-            document.msFullscreenElement;
+            document.msFullscreenElement ||
+            isNativeVideoFullscreen());
+    }
 
-        if (!fullscreenElement) {
+    function enterNativeVideoFullscreen() {
+        const v = getVideoElement();
+        if (!v || typeof v.webkitEnterFullscreen !== 'function') return false;
+        try {
+            // 部分 iOS 版本只有带 controls 的 video 才能进原生全屏；先临时加上，退出时还原
+            if (!v.controls) {
+                nativeVideoFSControlsBackup = false;
+                v.controls = true;
+            }
+            v.webkitEnterFullscreen();
+            return true;
+        } catch (err) {
+            if (nativeVideoFSControlsBackup === false) {
+                try { v.controls = false; } catch (e) {}
+                nativeVideoFSControlsBackup = null;
+            }
+            console.warn('video 原生全屏失败:', err);
+            return false;
+        }
+    }
+
+    // 原生全屏开始 / 结束时：还原 controls、同步全屏按钮图标
+    function handleNativeVideoFullscreenChange() {
+        if (!isNativeVideoFullscreen() && nativeVideoFSControlsBackup !== null) {
+            const v = getVideoElement();
+            if (v) { try { v.controls = nativeVideoFSControlsBackup; } catch (e) {} }
+            nativeVideoFSControlsBackup = null;
+        }
+        updateFullscreenButton();
+    }
+
+    // 进入 / 退出全屏
+    function toggleFullscreen(container) {
+        if (!isFullscreenActive()) {
             // 进入全屏
             const target = container || getFullscreenContainer(getVideoElement());
             if (!target) return;
@@ -893,17 +938,35 @@
                 target.webkitRequestFullscreen ||
                 target.mozRequestFullScreen ||
                 target.msRequestFullscreen;
-            if (!requestFullscreen) return;
+            if (!requestFullscreen) {
+                // iOS：没有元素级全屏 API → 走 video 原生全屏
+                if (!enterNativeVideoFullscreen()) showHud('当前浏览器不支持全屏');
+                return;
+            }
 
-            const result = requestFullscreen.call(target);
+            let result;
+            try { result = requestFullscreen.call(target); } catch (err) { result = undefined; }
             if (result && typeof result.then === 'function') {
                 result.then(() => showScriptStatus('进入全屏模式'))
-                    .catch(err => console.warn('进入全屏失败:', err));
+                    .catch(err => {
+                        // 标准 API 被拒（iOS WebKit / 内置浏览器常见）→ 退回 video 原生全屏
+                        if (!enterNativeVideoFullscreen()) console.warn('进入全屏失败:', err);
+                    });
             } else {
                 showScriptStatus('进入全屏模式');
+                // 旧 webkit 实现没有返回值、失败也不抛：稍后确认真的进了全屏，没进就退回原生全屏
+                setTimeout(() => {
+                    if (!isFullscreenActive()) enterNativeVideoFullscreen();
+                }, 250);
             }
         } else {
-            // 退出全屏
+            // 退出全屏：video 原生全屏用 video.webkitExitFullscreen()
+            if (isNativeVideoFullscreen()) {
+                const v = getVideoElement();
+                if (v && typeof v.webkitExitFullscreen === 'function') {
+                    try { v.webkitExitFullscreen(); return; } catch (err) { /* 继续走标准退出 */ }
+                }
+            }
             const exitFullscreen = document.exitFullscreen ||
                 document.webkitExitFullscreen ||
                 document.mozCancelFullScreen ||
@@ -1520,8 +1583,25 @@
         ] }
     ];
 
-    function shortcutListHtml() {
-        return SHORTCUTS.map(group => {
+    // v8.1：手机版没有键盘。帮助面板改显示触屏手势与控制条说明，别给手机用户看一堆键盘快捷键
+    const MOBILE_GESTURES = [
+        { group: '画面手势', items: [
+            ['轻点画面', '播放 / 暂停'],
+            ['长按画面', '2x 加速（松开还原）'],
+            ['左右滑动', '快进 / 快退'],
+            ['上下滑动', '音量']
+        ] },
+        { group: '控制条', items: [
+            ['播放', '播放 / 暂停（播完后再点 = 从头重播）'],
+            ['进度条', '拖动跳转，松手生效'],
+            ['1x', '切换倍速（1 → 1.25 → 1.5 → 2 → 0.75）'],
+            ['连续播放', '播完后 3 秒自动播下一个预告片'],
+            ['全屏', 'iPhone 用系统播放器全屏（支持的话直接进页面全屏）']
+        ] }
+    ];
+
+    function shortcutListHtml(groups) {
+        return (groups || SHORTCUTS).map(group => {
             const rows = group.items.map(([keys, desc]) => {
                 const kbds = keys.split(' / ').map(k => `<kbd>${k}</kbd>`).join(' / ');
                 return `<li><span class="db-sc-keys">${kbds}</span><span class="db-sc-desc">${desc}</span></li>`;
@@ -2062,14 +2142,15 @@
             closeHelp();
             return;
         }
+        const helpTitle = IS_MOBILE ? '手机操作' : '键盘快捷键';
         const overlay = document.createElement('div');
         overlay.id = 'db-help-overlay';
         overlay.className = 'db-overlay';
         overlay.innerHTML = `
-            <div class="db-overlay-card db-help-card" role="dialog" aria-label="快捷键帮助">
+            <div class="db-overlay-card db-help-card" role="dialog" aria-label="${helpTitle}">
                 <button type="button" class="db-overlay-close" aria-label="关闭">×</button>
-                <h3 class="db-help-title">键盘快捷键</h3>
-                <div class="db-shortcut-grid">${shortcutListHtml()}</div>
+                <h3 class="db-help-title">${helpTitle}</h3>
+                <div class="db-shortcut-grid">${shortcutListHtml(IS_MOBILE ? MOBILE_GESTURES : SHORTCUTS)}</div>
             </div>`;
         overlay.addEventListener('click', (e) => {
             const t = e.target;
@@ -2170,6 +2251,7 @@
             pipButton.id = 'db-pip-btn';
             pipButton.className = 'db-action-btn';
             pipButton.title = '画中画（I）';
+            pipButton.setAttribute('aria-label', '画中画');
             pipButton.addEventListener('click', (e) => {
                 e.currentTarget.blur();
                 togglePip();
@@ -2184,6 +2266,7 @@
         copyBtn.id = 'db-copy-btn';
         copyBtn.className = 'db-action-btn';
         copyBtn.title = '复制视频直链（C）';
+        copyBtn.setAttribute('aria-label', '复制视频直链');
         copyBtn.innerHTML = `${ICONS.copy}<span>复制直链</span>`;
         copyBtn.addEventListener('click', (e) => {
             e.currentTarget.blur();
@@ -2197,6 +2280,7 @@
         helpBtn.id = 'db-help-btn';
         helpBtn.className = 'db-action-btn';
         helpBtn.title = '快捷键帮助（?）';
+        helpBtn.setAttribute('aria-label', '帮助');
         helpBtn.innerHTML = `${ICONS.help}<span>帮助</span>`;
         helpBtn.addEventListener('click', (e) => {
             e.currentTarget.blur();
@@ -2972,7 +3056,7 @@
     function updateFullscreenButton() {
         const btn = document.getElementById('db-fullscreen-btn');
         if (!btn) return;
-        const fs = !!document.fullscreenElement;
+        const fs = isFullscreenActive();
         const key = fs ? 'exitFullscreen' : 'fullscreen';
         if (btn.dataset.icon !== key) {
             btn.dataset.icon = key;
@@ -3109,7 +3193,9 @@
         });
         // ended 后用户又点播放 / 按空格重播：取消还没到点的连播倒计时，别 3 秒后被强跳走
         player.addEventListener('play', () => { document.documentElement.classList.remove('db-ended'); if (countdown) cancelCountdown(); });
-        document.addEventListener('fullscreenchange', updateFullscreenButton);
+        ['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, updateFullscreenButton));
+        // v8.1：iOS 原生 video 全屏（webkitEnterFullscreen）不会发 fullscreenchange，只发这两个事件
+        ['webkitbeginfullscreen', 'webkitendfullscreen'].forEach(ev => player.addEventListener(ev, handleNativeVideoFullscreenChange));
 
         // 初始状态
         updatePlayButton();
@@ -3349,16 +3435,139 @@
                 border: none !important;
                 border-top: 1px solid #222 !important;
                 box-shadow: none !important;
-                padding: 8px 10px 10px !important;
+                padding: 2px 8px 4px !important;
+                gap: 0 !important;
             }
-            /* 手机版音量条常驻（不采用桌面版的 hover 折叠） */
-            html.db-mobile .db-control-bar .db-volume-group input.db-volume {
-                flex: 0 0 84px !important;
-                width: 84px !important;
-                opacity: 1 !important;
-                transform: none !important;
-                pointer-events: auto !important;
+
+            /* ===== v8.1 手机版两行控制条 =====
+                 第一行：[播放] [时间] [————进度条————] [全屏]
+                 第二行：[连续播放 开关]                 [1x] [画中画] [复制] [?]
+               进度条不再独占一行；按钮 44px 高，手指好点。 */
+            html.db-mobile #db-mobile-player .db-transport-row {
+                flex-wrap: nowrap !important;
+                gap: 2px !important;
+            }
+            html.db-mobile #db-mobile-player .db-transport-row .db-seek-wrap {
+                flex: 1 1 0% !important;
                 min-width: 0 !important;
+                order: 0 !important;
+                height: 44px !important;
+            }
+            /* 手机版去掉音量组：iOS 上 video.volume 只读，拖了也没用；音量用机身按键 / 上下滑手势 */
+            html.db-mobile .db-control-bar .db-volume-group {
+                display: none !important;
+            }
+            html.db-mobile #db-mobile-player .db-ctrl-btn {
+                min-width: 44px !important;
+                height: 44px !important;
+                border-radius: 10px !important;
+            }
+            html.db-mobile #db-mobile-player #db-play-btn {
+                min-width: 46px !important;
+                border-radius: 12px !important;
+            }
+            html.db-mobile #db-mobile-player .db-time {
+                min-width: 0 !important;
+                padding: 0 2px !important;
+                font-size: 13px !important;
+                letter-spacing: 0 !important;
+            }
+            /* 进度条：手指好按 —— 轨道加粗、滑块加大 */
+            html.db-mobile #db-mobile-player .db-seek-track {
+                height: 6px !important;
+                border-radius: 3px !important;
+            }
+            html.db-mobile #db-mobile-player .db-seek-thumb {
+                width: 14px !important;
+                height: 14px !important;
+                margin: -7px 0 0 -7px !important;
+                transform: none !important;
+                box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5) !important;
+            }
+            html.db-mobile #db-mobile-player .db-seek-bubble {
+                bottom: 28px !important;
+            }
+
+            /* 第二行：连续播放做成开关（隐藏原生 checkbox，用 span 的伪元素画）；动作按钮只留图标 */
+            html.db-mobile #db-mobile-player .db-secondary-row {
+                min-height: 40px !important;
+                padding-top: 0 !important;
+                gap: 2px !important;
+                border-top: 1px solid #1b1c20 !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label {
+                position: relative !important;
+                height: 40px !important;
+                padding-right: 6px !important;
+                font-size: 13px !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label input {
+                position: absolute !important;
+                width: 1px !important;
+                height: 1px !important;
+                margin: 0 !important;
+                opacity: 0 !important;
+                pointer-events: none !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label span {
+                position: relative !important;
+                display: inline-flex !important;
+                align-items: center !important;
+                height: 40px !important;
+                padding-left: 42px !important;
+                line-height: 1 !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label span::before {
+                content: "" !important;
+                position: absolute !important;
+                left: 0 !important;
+                top: 50% !important;
+                width: 34px !important;
+                height: 20px !important;
+                margin-top: -10px !important;
+                border-radius: 10px !important;
+                background: #3a3f46 !important;
+                transition: background 0.15s ease !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label span::after {
+                content: "" !important;
+                position: absolute !important;
+                left: 2px !important;
+                top: 50% !important;
+                width: 16px !important;
+                height: 16px !important;
+                margin-top: -8px !important;
+                border-radius: 50% !important;
+                background: #fff !important;
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45) !important;
+                transition: transform 0.15s ease !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label input:checked + span::before {
+                background: #3377aa !important;
+            }
+            html.db-mobile .db-control-bar .db-continuous-play-label input:checked + span::after {
+                transform: translateX(14px) !important;
+            }
+            html.db-mobile #db-mobile-player .db-actions {
+                margin: 0 0 0 auto !important;
+                gap: 0 !important;
+            }
+            html.db-mobile #db-mobile-player .db-action-btn {
+                height: 40px !important;
+                min-width: 40px !important;
+                padding: 0 8px !important;
+                justify-content: center !important;
+                font-size: 13px !important;
+            }
+            html.db-mobile #db-mobile-player .db-action-btn span {
+                display: none !important;
+            }
+            html.db-mobile #db-mobile-player .db-action-btn svg {
+                width: 18px !important;
+                height: 18px !important;
+            }
+            html.db-mobile #db-mobile-player #db-rate-btn {
+                min-width: 44px !important;
             }
             /* 手机窄屏：HUD 不溢出 */
             html.db-mobile #db-hud {
@@ -3486,6 +3695,21 @@
         } catch (e) {}
     }
 
+    function initMobileAspect(video) {
+        // v8.1：按视频真实宽高比调整画面高度（16:9 的盒子里放 2.39:1 宽银幕预告会留两条大黑边）
+        const fit = () => {
+            const w = video.videoWidth, h = video.videoHeight;
+            if (!w || !h) return;
+            const ratio = w / h;
+            // 只对宽屏预告生效（1.2–2.6）；竖屏 / 异常比例保持原样，免得画面被拉太高
+            if (ratio >= 1.2 && ratio <= 2.6) {
+                video.style.setProperty('aspect-ratio', `${w} / ${h}`, 'important');
+            }
+        };
+        video.addEventListener('loadedmetadata', fit);
+        fit();
+    }
+
     function initializeMobile() {
         console.log('开始初始化手机版播放器增强...');
         applyPageClass();
@@ -3514,6 +3738,7 @@
             initTransportBar(video);
             initWatchedMarks();
             initMobileTapToggle(video);
+            initMobileAspect(video);
 
             // 播完：兑底停掉长按加速；连播开着 → 3 秒倒计时跳下一个
             video.addEventListener('ended', () => {
