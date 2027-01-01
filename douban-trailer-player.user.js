@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         豆瓣电影预告片播放器优化
 // @namespace    http://tampermonkey.net/
-// @version      8.1
-// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链；支持手机版 m.douban.com 预告片页（屏蔽播完换源广告、两行紧凑控制条、iOS 原生全屏）
+// @version      8.2
+// @description  优化豆瓣电影预告片播放器布局和控制栏显示：常驻控制条（播放/暂停、进度气泡与缓冲段、音量折叠、全屏、播放时自动隐藏）、屏蔽播放页广告位、画面双击/触摸手势、已看完标记与标题气泡、双击全屏、键盘快捷键、长按 2x 加速、倍速记忆、音量记忆、连播倒计时、画中画、复制直链；支持手机版 m.douban.com 预告片页（屏蔽播完换源广告、两行紧凑控制条、iOS 原生全屏）
 // @author       Flywind
 // @match        https://movie.douban.com/trailer/*
 // @match        https://m.douban.com/movie/trailer/*
@@ -2963,6 +2963,17 @@
                 opacity: 1 !important;
                 visibility: visible !important;
             }
+
+            /* ===== v8.2 播放时自动隐藏控制条（收起后不占位；鼠标移上去/暂停/触摸时出现） ===== */
+            #db-control-bar.db-bar-hidden,
+            html.db-mobile #db-mobile-player #db-control-bar.db-bar-hidden {
+                display: none !important;
+            }
+            /* 桌面：控制条收起时 #player 自己四角圆角并接回阴影（v7.4 的阴影在控制条上） */
+            #player.db-bar-hidden {
+                border-radius: 8px !important;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+            }
         `);
     }
 
@@ -3203,6 +3214,93 @@
         updateVolumeUI();
         updateBufferedUI();
         updateFullscreenButton();
+
+        // v8.2：播放时自动隐藏控制条
+        initBarAutoHide(player);
+    }
+
+    // =========================================================================
+    // v8.2 播放时自动隐藏控制条
+    //   播放中 2.5s 无操作 → 收起（display:none，不占位）；暂停/结束/鼠标移上来/触摸画面/按键 → 重新出现
+    // =========================================================================
+    let barHideTimer = null;
+    let barHovering = false;
+    let barLastShowAt = 0;
+
+    function setBarHidden(hidden) {
+        const bar = document.getElementById('db-control-bar');
+        if (!bar) return;
+        if (hidden) {
+            if (barHovering) return; // 鼠标还在控制条上，不藏
+            if (bar.contains(document.activeElement)) return; // 键盘焦点在控制条里，不藏
+        }
+        bar.classList.toggle('db-bar-hidden', !!hidden);
+        // 桌面：#player 底部圆角/阴影跟着变（控制条收起时播放器自己当卡片）
+        const pl = document.getElementById('player');
+        if (pl) pl.classList.toggle('db-bar-hidden', !!hidden);
+    }
+
+    function scheduleBarHide(ms) {
+        clearTimeout(barHideTimer);
+        const p = getVideoElement();
+        if (!p || p.paused || p.ended) return; // 暂停 / 播完不隐藏
+        if (barHovering) return;
+        barHideTimer = setTimeout(() => {
+            const pp = getVideoElement();
+            if (!pp || pp.paused || pp.ended) return;
+            setBarHidden(true);
+        }, ms || 2500);
+    }
+
+    function showBarTemporarily(ms) {
+        setBarHidden(false);
+        scheduleBarHide(ms || 2500);
+    }
+
+    function initBarAutoHide(player) {
+        const bar = document.getElementById('db-control-bar');
+        if (!bar || bar.dataset.dbAutoHide === '1') return;
+        bar.dataset.dbAutoHide = '1';
+
+        const container = player.closest('#player') || player.closest('#db-mobile-player') || player;
+
+        // 播放状态：开播 → 2.5s 后收起；暂停/播完 → 立即显示（不藏）
+        player.addEventListener('play', () => { showBarTemporarily(2500); });
+        player.addEventListener('playing', () => { scheduleBarHide(2500); });
+        player.addEventListener('pause', () => { clearTimeout(barHideTimer); setBarHidden(false); });
+        player.addEventListener('ended', () => { clearTimeout(barHideTimer); setBarHidden(false); });
+
+        // 鼠标在画面区域移动 → 显示（节流，只在隐藏时调）
+        container.addEventListener('pointermove', (e) => {
+            if (e.pointerType === 'touch') return;
+            const now = Date.now();
+            if (now - barLastShowAt < 250) return;
+            barLastShowAt = now;
+            if (bar.classList.contains('db-bar-hidden')) showBarTemporarily(2500);
+        });
+
+        // 触屏：碰一下画面就显示（手机上轻点也会暂停 → 暂停后控制条就常显了）
+        container.addEventListener('pointerdown', (e) => {
+            if (e.pointerType !== 'touch') return;
+            if (!bar.classList.contains('db-bar-hidden')) { scheduleBarHide(3000); return; }
+            showBarTemporarily(3000);
+        });
+
+        // 鼠标悬停在控制条上：不藏；离开后重新计时
+        bar.addEventListener('pointerenter', () => { barHovering = true; clearTimeout(barHideTimer); });
+        bar.addEventListener('pointerleave', () => { barHovering = false; scheduleBarHide(1500); });
+        // 键盘焦点进入控制条（Tab）→ 不藏
+        bar.addEventListener('focusin', () => { clearTimeout(barHideTimer); setBarHidden(false); });
+        bar.addEventListener('focusout', () => { scheduleBarHide(1500); });
+
+        // 键盘快捷键操作时也把控制条叫出来（暂停态不会被 scheduleBarHide 隐藏）
+        document.addEventListener('keydown', (e) => {
+            if (e.ctrlKey || e.altKey || e.metaKey) return;
+            showBarTemporarily(2500);
+        });
+
+        // 初始化时如果已经在播（autoplay）→ 2.5s 后收起
+        scheduleBarHide(2500);
     }
 
     // =========================================================================
