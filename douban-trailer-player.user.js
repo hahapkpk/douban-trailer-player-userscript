@@ -24,9 +24,21 @@
     //   html.db-desktop：桌面版专用样式（下方主 GM_addStyle 只在非手机页注入）
     //   html.db-mobile ：手机版专用样式（installMobileStyles）
     const IS_MOBILE = location.hostname === 'm.douban.com';
-    try {
-        document.documentElement.classList.add(IS_MOBILE ? 'db-mobile' : 'db-desktop');
-    } catch (e) {}
+
+    // 注意：脚本可能在 <html> 还没解析出来时就执行（document-start 注入 / addScriptToEvaluateOnNewDocument），
+    // 所以这里只在 documentElement 已存在时立即加，否则等 DOM 可用（initialize / initializeMobile 里会再补一次）
+    function applyPageClass() {
+        try {
+            const de = document.documentElement;
+            if (!de || !de.classList) return false;
+            de.classList.add(IS_MOBILE ? 'db-mobile' : 'db-desktop');
+            return true;
+        } catch (e) { return false; }
+    }
+    if (!applyPageClass()) {
+        document.addEventListener('readystatechange', applyPageClass, { once: true });
+        document.addEventListener('DOMContentLoaded', applyPageClass, { once: true });
+    }
 
     // 添加样式（桌面版专用；手机页 DOM 不同，跳过这整块，否则 #content / h1 等选择器会砸到手机页）
     if (!IS_MOBILE) GM_addStyle(`
@@ -2812,13 +2824,12 @@
                 box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25) !important;
             }
 
-            /* 缩略图列表：已看完（灰度 + 左上角 ✓ 角标；右上角留给选中项的「正在播放」） */
+            /* 缩略图列表：已看完（灰度 + ✓ 角标；踏用真实元素，不靠伪元素） */
             .video-list-col li.db-watched a.pr-video img {
                 filter: grayscale(1) brightness(0.78) !important;
             }
 
-            .video-list-col li.db-watched::before {
-                content: "✓" !important;
+            .db-watched-badge {
                 position: absolute !important;
                 top: 8px !important;
                 left: 8px !important;
@@ -2833,9 +2844,10 @@
                 font-weight: bold !important;
                 line-height: 1 !important;
                 border-radius: 50% !important;
-                z-index: 4 !important;
+                z-index: 9 !important;
                 visibility: visible !important;
                 opacity: 1 !important;
+                pointer-events: none !important;
                 box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
             }
 
@@ -3170,18 +3182,28 @@
 
     function applyWatchedMarks() {
         const map = getWatchedMap();
+        const mark = (li) => {
+            const id = getLiTrailerId(li);
+            const on = !!(id && map[id]);
+            li.classList.toggle('db-watched', on);
+            // v8.0：✓ 角标用真实元素（手机页的伪元素会被页面样式盖掉，不可靠）
+            let badge = li.querySelector('.db-watched-badge');
+            if (on) {
+                if (!badge) {
+                    badge = document.createElement('span');
+                    badge.className = 'db-watched-badge';
+                    badge.textContent = '✓';
+                    li.appendChild(badge);
+                }
+            } else if (badge) {
+                badge.remove();
+            }
+        };
         if (IS_MOBILE) {
-            getMobileTrailerLis().forEach(li => {
-                const id = getLiTrailerId(li);
-                li.classList.toggle('db-watched', !!(id && map[id]));
-            });
-            return;
+            getMobileTrailerLis().forEach(mark);
+        } else {
+            document.querySelectorAll('.video-list-col li').forEach(mark);
         }
-        document.querySelectorAll('.video-list-col li').forEach(li => {
-            const a = li.querySelector('a.pr-video');
-            const id = trailerIdFromHref(a && a.getAttribute('href'));
-            li.classList.toggle('db-watched', !!(id && map[id]));
-        });
     }
 
     function markCurrentWatched() {
@@ -3311,6 +3333,14 @@
                 margin: 0 !important;
                 background: #000 !important;
             }
+            /* 触屏手势（滑动 seek / 音量、长按 2x）不被页面滚动抢走 */
+            html.db-mobile #db-mobile-player,
+            html.db-mobile #db-mobile-player > video {
+                touch-action: none !important;
+                -webkit-user-select: none !important;
+                user-select: none !important;
+                -webkit-touch-callout: none !important;
+            }
             html.db-mobile #db-mobile-player .db-player-controls.db-control-bar {
                 max-width: none !important;
                 width: 100% !important;
@@ -3374,25 +3404,6 @@
             }
             html.db-mobile section.trailers .photo-list li.db-watched a.video {
                 filter: grayscale(1) brightness(0.8) !important;
-            }
-            html.db-mobile section.trailers .photo-list li.db-watched::before {
-                content: "✓" !important;
-                position: absolute !important;
-                top: 6px !important;
-                left: 6px !important;
-                width: 20px !important;
-                height: 20px !important;
-                display: flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                background: rgba(51, 119, 170, 0.95) !important;
-                color: #fff !important;
-                font-size: 12px !important;
-                font-weight: bold !important;
-                line-height: 1 !important;
-                border-radius: 50% !important;
-                z-index: 4 !important;
-                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
             }
         `);
     }
@@ -3477,6 +3488,7 @@
 
     function initializeMobile() {
         console.log('开始初始化手机版播放器增强...');
+        applyPageClass();
         neutralizeDoubanAds();
         purgeAdNodes(document);
 
@@ -3527,6 +3539,7 @@
     // 初始化函数
     function initialize() {
         console.log('开始初始化播放器增强脚本...');
+        applyPageClass();
 
         // v7.3：广告槽位再锁一次（脚本若在 inline script 之前跑过，这里兑底）+ 清掉已插入的广告节点
         neutralizeDoubanAds();
